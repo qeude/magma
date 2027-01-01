@@ -87,7 +87,9 @@ fn Catalog.part(c: Catalog, from: u64, size: u64) -> str needs { std.sys.Fs } {
         std.text.from_utf8_lossy(std.sys.Fs.read_exact_at(fd, from, size)?)
     } catch { std.sys.IoError { .. } => "null" }
 }
-pub fn Catalog.takes(c: Catalog, i: u64) -> std.json.Value needs { std.sys.Fs } { let t = c.tools[i].clone(); std.json.Value.parse(c.part(t.at, t.input)) catch { _ => .Null } }
+const SHAPE: u64 = 131072   // bytes of a description of arguments that the page reads
+/// What a tool takes, as its source describes it; `.Null` when that is longer than SHAPE.
+pub fn Catalog.takes(c: Catalog, i: u64) -> std.json.Value needs { std.sys.Fs } { let t = c.tools[i].clone(); if t.input > SHAPE { return .Null }; std.json.Value.parse(c.part(t.at, t.input)) catch { _ => .Null } }
 pub fn Catalog.route(c: Catalog, i: u64) -> str needs { std.sys.Fs } { let t = c.tools[i].clone(); c.part(t.at + t.input + t.output, t.route) }
 
 /// How well a tool answers a question: a word of its name counts more than one of its description.

@@ -245,7 +245,16 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
     // Cut only after what is known: elsewhere it could fall within a character.
     let name = if r.path.starts_with("/sources/") { r.path[9..].clone() } else if r.path.starts_with("/profiles/") { r.path[10..].clone() } else { "" }
     match r.path {
-        "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; for i in 0..w.len() { if b.catalog.place(w[i].held.path) is .Some(k) { w[i].takes = b.catalog.takes(k) } }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "" }, body: waiting_page(b, w, last_notes(h.dir, "decisions", 100), now) } },
+        "/" => {
+            let w = h.shelf.with { mut s => waiting_of(s) }
+            let (path, takes): (str, std.json.Value) = ("", .Null)
+            for i in 0..w.len() {
+                // Calls of one tool often follow each other: it is read once for them.
+                if w[i].held.path != path { path = w[i].held.path.clone(); takes = if b.catalog.place(path) is .Some(k) { b.catalog.takes(k) } else { .Null } }
+                w[i].read(takes)
+            }
+            Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "" }, body: waiting_page(b, w, last_notes(h.dir, "decisions", 100), now) }
+        },
         "/sources" => Reply { status: "200 OK", body: sources_page(b, now, "") },
         "/profiles" => Reply { status: "200 OK", body: profiles_page(b, "") },
         "/pages" => Reply { status: "200 OK", body: leaves_page(leaves(h.dir), now) },
