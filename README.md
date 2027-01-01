@@ -80,7 +80,7 @@ An agent can keep an HTML page for you, such as a report or a chart, with `tools
 
 ## How it works
 
-- `src/`: the server. One thread for the connections, thirty-two for the runs, two for the web page; 24 runs at most wait for the user at once.
+- `src/`: the server. One thread for the connections, thirty-two for the runs, four for the web page; 24 runs at most wait for the user at once.
 - `runner/runner.c`: runs one piece of code with QuickJS in a process of its own, then exits. Before the code starts, seccomp leaves it only reading, writing and memory. It may use 128 MB and 20 seconds of computing.
 - `runner/fetch.c`: talks to the sources with libcurl, keeps the connections open and runs the local servers. `runner/wait.c` starts it at the first question.
 - `tests/check.py`: what an agent can and cannot do, on pretend sources.
