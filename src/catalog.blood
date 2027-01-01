@@ -7,6 +7,7 @@ pub struct Source {
     name: str,                 // the first part of a tool's path
     connection: str,           // the middle: whose connection, and its name
     url: str = "",
+    signs: bool = false,       // with `rest`: its description says where to sign in
     headers: Vec<str> = [],    // sent with each request, such as "X-Key: ..."
     command: Vec<str> = [],
     env: Vec<str> = [],        // NAME=value: all the local server gets
@@ -16,13 +17,15 @@ pub struct Source {
 /// A client. `key`: the SHA-256 of what it shows, in hexadecimal. `allow`: paths of tools, where a final * stands for anything.
 /// `risky`: the same, for the tools that destroy or change something. Unless they are here, they wait for approval.
 /// `ask`: the same, for the calls that wait for the user's approval, as risky ones do. `PATH?NAME` takes only the calls that give the argument NAME.
+/// `approval`: who brings the user's answer: "agent", or "page" when only the web page can.
 /// `deny`: the same, for what is refused whatever the rest says.
 @derive(std.Json)
-pub struct Profile { name: str, key: str, allow: Vec<str>, risky: Vec<str> = [], ask: Vec<str> = [], deny: Vec<str> = [] }
+pub struct Profile { name: str, key: str, allow: Vec<str>, risky: Vec<str> = [], ask: Vec<str> = [], deny: Vec<str> = [], approval: str = "agent" }
 /// What becomes of a call.
 pub enum Leave { Go, Ask, Never { why: str } }
+/// `url`: the address people and sign-in pages use, when it is not http://127.0.0.1:PORT.
 @derive(std.Json)
-pub struct Settings { port: u64, profiles: Vec<Profile>, sources: Vec<Source> }
+pub struct Settings { port: u64 = 4790, url: str = "", profiles: Vec<Profile> = [], sources: Vec<Source> = [] }
 
 /// The schemas stay in a file, from `at`: `input` bytes, `output` bytes (0: none given), then `route` bytes for a REST tool.
 @derive(std.Json)

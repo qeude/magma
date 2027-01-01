@@ -3,7 +3,9 @@
 // A question:  "ID METHOD URL-LENGTH HEADERS-LENGTH BODY-LENGTH\n" then the three texts; one header a line.
 // METHOD "RUN" asks a local MCP server instead: URL names it, each header is "arg TEXT" or "env NAME=TEXT", and the body is one JSON-RPC message
 // whose id is ID. The program starts at its first question and stays as long as this one.
+// METHOD may begin with "?": the answer must come soon; or with "!": soon too, and from a public address only, for the addresses that a source gives.
 // An answer:   "ID STATUS SESSION-LENGTH BODY-LENGTH\n" then the two texts; status 0 when there is none, and the body says why.
+#include <arpa/inet.h>
 #include <curl/curl.h>
 #include <errno.h>
 #include <stdio.h>
@@ -11,6 +13,7 @@
 #include <string.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <netinet/in.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -20,7 +23,7 @@
 #define MOST (16u << 20)
 typedef struct { char *p; size_t n, room; } Buf;
 typedef struct { int fd; unsigned gen; Buf in; } Peer;
-typedef struct { int peer; unsigned gen; char id[24], session[256]; Buf body; struct curl_slist *heads; char *send, err[CURL_ERROR_SIZE]; } Trip;
+typedef struct { int peer; unsigned gen; char id[24], session[256]; Buf body; struct curl_slist *heads; int inner; char *send, err[CURL_ERROR_SIZE]; } Trip;
 #define LOCALS 16
 typedef struct Wait { struct Wait *next; int peer; unsigned gen; char id[24]; time_t since; } Wait;
 typedef struct { char *name; pid_t pid; int in, out, greeted; Buf rx, later, tx; Wait *waits; } Local;
@@ -35,6 +38,9 @@ static size_t on_body(char *s, size_t a, size_t n, void *o) { Trip *t = o; n *= 
 static size_t on_head(char *s, size_t a, size_t n, void *o) {
   Trip *t = o; n *= a; static const char k[] = "mcp-session-id:"; size_t m = sizeof k - 1;
   if (n > m && !strncasecmp(s, k, m)) { while (m < n && s[m] == ' ') m++; size_t e = n; while (e > m && (s[e-1] == '\r' || s[e-1] == '\n')) e--; if (e - m < sizeof t->session) { memcpy(t->session, s + m, e - m); t->session[e - m] = 0; } }
+  // A source that wants a sign-in says where it is described: given in place of the session, which it then has not.
+  static const char w[] = "www-authenticate:", r[] = "resource_metadata=\"";
+  if (n > sizeof w - 1 && !strncasecmp(s, w, sizeof w - 1)) { char *at = memmem(s, n, r, sizeof r - 1), *e; if (at && (at += sizeof r - 1, e = memchr(at, '"', s + n - at)) && (size_t)(e - at) < sizeof t->session) { memcpy(t->session, at, e - at); t->session[e - at] = 0; } }
   return n;
 }
 static void leave(Peer *p) { close(p->fd); free(p->in.p); memset(p, 0, sizeof *p); p->fd = -1; }
@@ -101,6 +107,25 @@ static void run_local(int i, const char *id, const char *name, char *heads, cons
   Buf *b = l->greeted ? &l->tx : &l->later; add(b, body, n); add(b, "\n", 1); feed(l);
 }
 
+// An address of the internet: not of this machine, of a private network, of a link, or of several machines.
+static int open4(uint32_t a) {
+  static const struct { uint32_t net; int bits; } no[] = { {0, 8}, {0x0A000000, 8}, {0x64400000, 10}, {0x7F000000, 8}, {0xA9FE0000, 16}, {0xAC100000, 12}, {0xC0000000, 24}, {0xC0A80000, 16}, {0xC6120000, 15}, {0xE0000000, 3} };
+  for (size_t i = 0; i < sizeof no / sizeof *no; i++) if ((a ^ no[i].net) >> (32 - no[i].bits) == 0) return 0;
+  return 1;
+}
+static int is_open(const struct sockaddr *a) {
+  if (a->sa_family == AF_INET) return open4(ntohl(((const struct sockaddr_in *)a)->sin_addr.s_addr));
+  if (a->sa_family != AF_INET6) return 0;
+  const unsigned char *b = ((const struct sockaddr_in6 *)a)->sin6_addr.s6_addr; uint32_t last; memcpy(&last, b + 12, 4);
+  static const unsigned char nat64[12] = {0, 0x64, 0xFF, 0x9B}; if (!memcmp(b, nat64, 12)) return open4(ntohl(last));
+  // 2002:: and 2001:0:: hold an IPv4 address of their own.
+  return b[0] >> 5 == 1 && !(b[0] == 0x20 && b[1] == 2) && !(b[0] == 0x20 && b[1] == 1 && !b[2] && !b[3]);
+}
+static curl_socket_t outside(void *o, curlsocktype k, struct curl_sockaddr *a) {
+  (void)k; if (!is_open(&a->addr)) { ((Trip *)o)->inner = 1; return CURL_SOCKET_BAD; }
+  return socket(a->family, a->socktype | SOCK_CLOEXEC, a->protocol);
+}
+
 // Takes one whole question of a peer; 0 when there is none, -1 when it makes no sense.
 static int take(CURLM *m, int i) {
   Peer *p = &peers[i]; char *nl = p->in.n ? memchr(p->in.p, '\n', p->in.n) : NULL; if (!nl) return p->in.n > 200 ? -1 : 0;
@@ -111,13 +136,17 @@ static int take(CURLM *m, int i) {
   memcpy(t->send, p->in.p + top + u + h, b); t->peer = i; t->gen = p->gen; strcpy(t->id, id);
   p->in.n -= all; memmove(p->in.p, p->in.p + all, p->in.n);
   if (!strcmp(method, "RUN")) { run_local(i, id, url, heads, t->send, b); free(url); free(heads); free(t->send); free(t); return 1; }
+  char *verb = method; int soon = *verb == '?' || *verb == '!', far = *verb == '!'; verb += soon;
   for (char *s, *l = strtok_r(heads, "\n", &s); l; l = strtok_r(NULL, "\n", &s)) t->heads = curl_slist_append(t->heads, l);
   t->heads = curl_slist_append(t->heads, "Expect:");
   CURL *c = curl_easy_init(); curl_easy_setopt(c, CURLOPT_URL, url); curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https"); curl_easy_setopt(c, CURLOPT_HTTPHEADER, t->heads);
-  curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method); if (b || !strcmp(method, "POST")) { curl_easy_setopt(c, CURLOPT_POSTFIELDS, t->send); curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)b); }
+  curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, verb); if (b || !strcmp(verb, "POST")) { curl_easy_setopt(c, CURLOPT_POSTFIELDS, t->send); curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)b); }
+  if (!strcmp(verb, "HEAD")) curl_easy_setopt(c, CURLOPT_NOBODY, 1L);   // otherwise it waits for a body that never comes
   curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_body); curl_easy_setopt(c, CURLOPT_WRITEDATA, t); curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_head); curl_easy_setopt(c, CURLOPT_HEADERDATA, t);
-  curl_easy_setopt(c, CURLOPT_TIMEOUT, 120L); curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L); curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, ""); curl_easy_setopt(c, CURLOPT_PRIVATE, t); curl_easy_setopt(c, CURLOPT_ERRORBUFFER, t->err);
-  curl_easy_setopt(c, CURLOPT_PIPEWAIT, 1L); curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(c, CURLOPT_TIMEOUT, soon ? 12L : 120L); curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, soon ? 6L : 15L); curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, ""); curl_easy_setopt(c, CURLOPT_PRIVATE, t); curl_easy_setopt(c, CURLOPT_ERRORBUFFER, t->err);
+  curl_easy_setopt(c, CURLOPT_PIPEWAIT, far ? 0L : 1L); curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  // A connection that is open already was not checked.
+  if (far) { curl_easy_setopt(c, CURLOPT_FRESH_CONNECT, 1L); curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, outside); curl_easy_setopt(c, CURLOPT_OPENSOCKETDATA, t); }
   free(url); free(heads); trips++; curl_multi_add_handle(m, c); return 1;
 }
 
@@ -141,7 +170,7 @@ static void serve(int door) {
     curl_multi_perform(m, &run); CURLMsg *g; int left;
     while ((g = curl_multi_info_read(m, &left))) if (g->msg == CURLMSG_DONE) {
       CURL *c = g->easy_handle; CURLcode e = g->data.result; Trip *t; long s = 0; curl_easy_getinfo(c, CURLINFO_PRIVATE, &t); curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &s);
-      if (e != CURLE_OK) { s = 0; const char *why = *t->err ? t->err : curl_easy_strerror(e); t->body.n = 0; add(&t->body, why, strlen(why)); }
+      if (e != CURLE_OK) { s = 0; const char *why = t->inner ? "a private address" : *t->err ? t->err : curl_easy_strerror(e); t->body.n = 0; add(&t->body, why, strlen(why)); }
       back(t, s); curl_multi_remove_handle(m, c); curl_easy_cleanup(c); drop(t);
     }
   }

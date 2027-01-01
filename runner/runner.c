@@ -1,4 +1,5 @@
 // Runs one piece of an agent's code, then exits. First line of stdin: the code, as a JSON string. Then one JSON line per message, both ways.
+// With an argument, it reads the description of an API instead: a JSON list, its text and its address.
 // Before the agent's code starts, the process loses every right but reading, writing and memory.
 #include <errno.h>
 #include <linux/audit.h>
@@ -17,6 +18,7 @@
 #include <quickjs/quickjs.h>
 #include "prelude.h"
 #include "strip.h"
+#include "describe.h"
 
 #define LINE_MAX_BYTES (32u << 20)
 static char *pend; static size_t held, room;
@@ -61,8 +63,8 @@ static void load(JSContext *c, const uint8_t *b, size_t n) {
   JSValue v = JS_EvalFunction(c, f); if (JS_IsException(v)) quit("the runner does not start"); JS_FreeValue(c, v);
 }
 
-static void jail(void) {
-  struct rlimit m = { 512u << 20, 512u << 20 }, none = { 0, 0 }, cpu = { 30, 30 };
+static void jail(size_t room) {
+  struct rlimit m = { room, room }, none = { 0, 0 }, cpu = { 30, 30 };
   setrlimit(RLIMIT_AS, &m); setrlimit(RLIMIT_CORE, &none); setrlimit(RLIMIT_CPU, &cpu);
 #if defined(__x86_64__)
   const unsigned arch = AUDIT_ARCH_X86_64;
@@ -85,16 +87,22 @@ static void jail(void) {
   if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p)) quit("the sandbox does not close");
 }
 
-int main(void) {
+int main(int n_args, char **args) {
+  int describes = n_args > 1;
   close_range(3, ~0u, 0);
-  JSRuntime *r = JS_NewRuntime(); JS_SetMemoryLimit(r, 128u << 20); JS_SetMaxStackSize(r, 1u << 20); JS_SetInterruptHandler(r, tired, NULL);
+  JSRuntime *r = JS_NewRuntime(); JS_SetMemoryLimit(r, describes ? 768u << 20 : 128u << 20); JS_SetMaxStackSize(r, 1u << 20); JS_SetInterruptHandler(r, tired, NULL);
   JSContext *c = JS_NewContext(r); JSValue g = JS_GetGlobalObject(c);
   JS_SetPropertyStr(c, g, "__send", JS_NewCFunction(c, js_send, "send", 1));
-  load(c, prelude, prelude_size);
+  if (describes) load(c, describe, describe_size); else load(c, prelude, prelude_size);
   tzset();
-  jail();
+  jail(describes ? 1024u << 20 : 512u << 20);
   char *first = line(); if (!first) return 1;
   JSValue code = JS_ParseJSON(c, first, strlen(first), "code"); free(first);
+  if (describes) {
+    JSValue f = JS_GetPropertyStr(c, g, "__describe"), a[2] = { JS_GetPropertyUint32(c, code, 0), JS_GetPropertyUint32(c, code, 1) }, v = JS_Call(c, f, JS_UNDEFINED, 2, a);
+    int bad = JS_IsException(v); if (bad && tired(r, NULL)) quit("the description takes more than 20 s to read: give the address of its JSON form, if it has one"); if (bad) { JSValue o = JS_NewObject(c); JS_SetPropertyStr(c, o, "t", JS_NewString(c, "fail")); JSValue e = JS_GetException(c); JS_SetPropertyStr(c, o, "error", JS_GetPropertyStr(c, e, "message")); v = JS_JSONStringify(c, o, JS_UNDEFINED, JS_UNDEFINED); }
+    size_t len; const char *s = JS_ToCStringLen(c, &len, v); if (!s) quit("the description is too big"); put(s, len); put("\n", 1); _exit(0);
+  }
   const char *src = JS_ToCString(c, code); if (!src) quit("no code");
   JSValue f;
   for (int turn = 0; ; turn++) {

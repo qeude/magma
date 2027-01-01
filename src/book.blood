@@ -1,9 +1,9 @@
 /// What the server knows: its settings and the tools of every source. A change makes a new book; a run keeps the one it began with.
 namespace magma
 
-/// How a source is. `seen`: when it last gave its tools; `asked`: when it was last asked.
+/// How a source is. `seen`: when it last gave its tools; `asked`: when it was last asked. `ends`: when its sign-in ends, if Magma cannot renew it.
 @derive(std.Json)
-pub struct State { name: str, ok: bool, trouble: str = "", seen: i64 = 0, asked: i64 = 0, tools: u64 = 0 }
+pub struct State { name: str, ok: bool, trouble: str = "", seen: i64 = 0, asked: i64 = 0, tools: u64 = 0, ends: i64 = 0 }
 /// DIR/catalog.json. `bin`: the file of the schemas. A tool's `source` is its place in `states`.
 @derive(std.Json)
 pub struct Kept { bin: str = "", tools: Vec<Tool> = [], states: Vec<State> = [] }
@@ -18,6 +18,7 @@ pub struct Hall {
     tokens: std.sync.Mutex<u64>,   // held while a token is read or renewed
     pen: std.sync.Mutex<u64>,      // held while the journal is written
     shelf: std.sync.Mutex<Shelf>,
+    desk: std.sync.Mutex<Admin>,   // who is at the web page; held while the settings are written
 }
 
 pub fn Hall.book(h: Hall) -> std.sync.Shared<Book> { h.library.with { mut b => b.share() } }
@@ -69,6 +70,12 @@ pub fn Hall.reopen(h: Hall) -> bool needs { std.sys.Fs } {
     }
 }
 
+fn ends_of(dir: str, name: str) -> i64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$dir/tokens/$name.json") catch { _ => return 0 }
+    let t = std.json.decode<Token>(text) catch { _ => return 0 }
+    if t.refresh.is_empty() { t.expires } else { 0 }
+}
+
 fn gather_some(dir: str, door: str, lock: std.sync.Mutex<u64>, all: Vec<Source>, first: u64) -> Vec<Said> needs { Out } {
     let out: Vec<Said> = []
     let i = first
@@ -110,6 +117,7 @@ pub fn fill(dir: str, door: str, lock: std.sync.Mutex<u64>, missing: bool) needs
         }
         if !was.ok || said.lookup(name) is .None { if at is .Some(j) { for t in old.tools { if t.source == j { c.keep(before, t, i, mut file, mut base) } } } }
         was.tools = c.tools.len() - n
+        was.ends = if set.sources[i].oauth { ends_of(dir, name) } else { 0 }
         states.push(was)
     }
     std.sys.Fs.write_atomic("$dir/${c.bin}", file)?

@@ -4,7 +4,9 @@ namespace magma
 pub const MAX_HEAD: u64 = 32768
 pub const MAX_BODY: u64 = 4194304
 
-pub struct Request { method: str, path: str, head: str, body: str }
+pub struct Request { method: str, path: str, query: str, head: str, body: str }
+/// An answer that is not to an agent.
+pub struct Reply { status: str, kind: str = "text/html; charset=utf-8", heads: str = "", body: str = "", policy: str = STRICT }
 pub enum Parsed { More, Bad, Got { request: Request, used: u64 } }
 
 /// The value of a header, "" when absent.
@@ -33,10 +35,18 @@ pub fn parse_request(rx: [u8]) -> Parsed {
     if size > MAX_BODY { return .Bad }
     if n < end + size { return .More }
     let mark = first[1].find("?") ?? first[1].len()
-    .Got { request: Request { method: first[0].clone(), path: first[1][..mark].clone(), head, body: std.text.from_utf8_lossy(rx[end..end + size]) }, used: end + size }
+    .Got { request: Request { method: first[0].clone(), path: first[1][..mark].clone(), query: if mark < first[1].len() { first[1][mark + 1..].clone() } else { "" }, head, body: std.text.from_utf8_lossy(rx[end..end + size]) }, used: end + size }
 }
 
 pub fn answer(mut out: std.bytes.Bytes, status: str, extra: str, body: str) {
     out.push_str("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\n$extra\r\n")
     out.push_str(body)
+}
+
+/// What a page of Magma may load: its own style and icon, and the page of an agent in a frame.
+pub const STRICT: str = "default-src 'none'; style-src 'self'; img-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+pub fn answer_page(mut out: std.bytes.Bytes, r: Reply) {
+    out.push_str("HTTP/1.1 ${r.status}\r\nContent-Type: ${r.kind}\r\nContent-Length: ${r.body.len()}\r\nContent-Security-Policy: ${r.policy}\r\nReferrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\n${if r.heads.contains("Cache-Control") { "" } else { "Cache-Control: no-store\r\n" }}${r.heads}\r\n")
+    out.push_str(r.body)
 }

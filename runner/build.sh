@@ -1,11 +1,12 @@
 #!/bin/sh
-# Builds the three helpers in C. Needs libquickjs, libcurl, clang, and bun for the part that removes TypeScript's types.
+# Builds the three helpers in C. Needs libquickjs, libcurl, clang, python3, and bun for the part that removes TypeScript's types.
 set -eu
-cd "$(dirname "$0")"; B=../build/runner; mkdir -p $B
-[ -d node_modules/sucrase ] || bun install --silent --frozen-lockfile
-bun build strip.js --minify --format=iife --outfile=$B/strip.js >/dev/null
+cd "$(dirname "$0")"; python3 look.py; B=../build/runner; mkdir -p $B
+[ -d node_modules/yaml ] || bun install --silent --frozen-lockfile
+for f in strip describe; do bun build $f.js --minify --format=iife --outfile=$B/$f.js >/dev/null; done
 qjsc -s -s -c -N prelude -o $B/prelude.h prelude.js
 qjsc -s -s -c -N strip -o $B/strip.h $B/strip.js
+qjsc -s -s -c -N describe -o $B/describe.h $B/describe.js
 # QUICKJS: a folder that holds QuickJS built from its sources, in quickjs/; without it, the system's.
 if [ -n "${QUICKJS:-}" ]; then Q=$QUICKJS/quickjs; I=-I$QUICKJS; else Q=$(echo /usr/lib/*/quickjs); I=; fi
 F="-O2 -Wall -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now -D_GNU_SOURCE"
