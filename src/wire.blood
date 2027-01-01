@@ -18,6 +18,30 @@ pub fn header(head: str, name: str) -> str {
     ""
 }
 
+/// The values of a header given any number of times, together.
+pub fn header_all(head: str, name: str) -> str {
+    let out: Vec<str> = []
+    for l in head.lines() { let colon = l.find(":") ?? 0; if colon > 0 && std.text.eq_ignore_ascii_case(l[..colon], name) { out.push(l[colon + 1..].clone().trim()) } }
+    std.text.join(out, ",")
+}
+
+/// Whether the head can be read in one way only. What stands in front of Magma could read another one differently.
+fn clean(head: str) -> bool {
+    let all = head[..head.len() - 4].clone().split("\r\n")
+    let once = ["host", "content-length", "transfer-encoding", "authorization", "origin"][..].to_vec()
+    let met: Vec<str> = []
+    for i in 0..all.len() {
+        for c in std.bytes.of_str(all[i]) { if c == '\r' || c == '\n' || c == 0 { return false } }
+        if i == 0 { continue }
+        let colon = all[i].find(":") ?? 0
+        if colon == 0 { return false }
+        for c in std.bytes.of_str(all[i])[..colon] { if c <= 32 || c >= 127 { return false } }
+        let name = std.text.ascii_lower_str(all[i][..colon].clone())
+        if once.contains(name) { if met.contains(name) { return false }; met.push(name) }
+    }
+    true
+}
+
 /// The first whole request of `rx`.
 pub fn parse_request(rx: [u8]) -> Parsed {
     let n = rx.len()
@@ -27,15 +51,21 @@ pub fn parse_request(rx: [u8]) -> Parsed {
     }
     if end == 0 { return if n >= MAX_HEAD { .Bad } else { .More } }
     let head = std.text.from_utf8_lossy(rx[..end])
+    if !clean(head) { return .Bad }
     let first = head.lines()[0].split(" ")
-    if first.len() < 3 || !first[1].starts_with("/") { return .Bad }
+    if first.len() != 3 || first[2] != "HTTP/1.1" && first[2] != "HTTP/1.0" || !first[1].starts_with("/") { return .Bad }
     if !header(head, "transfer-encoding").is_empty() { return .Bad }
     let length = header(head, "content-length")
-    let size = if length.is_empty() { 0 } else { std.num.parse_u64(length) ?? (MAX_BODY + 1) }
+    let size = if length.is_empty() { 0 } else { if length.starts_with("+") { MAX_BODY + 1 } else { std.num.parse_u64(length) ?? (MAX_BODY + 1) } }
     if size > MAX_BODY { return .Bad }
     if n < end + size { return .More }
     let mark = first[1].find("?") ?? first[1].len()
     .Got { request: Request { method: first[0].clone(), path: first[1][..mark].clone(), query: if mark < first[1].len() { first[1][mark + 1..].clone() } else { "" }, head, body: std.text.from_utf8_lossy(rx[end..end + size]) }, used: end + size }
+}
+
+/// Leaves only the head of the answer that begins at `from`: what HEAD asks for.
+pub fn behead(mut out: std.bytes.Bytes, from: u64) {
+    for i in from + 3..out.len() { if out.byte(i) == '\n' && out.byte(i - 1) == '\r' && out.byte(i - 2) == '\n' { out.truncate(i + 1); return } }
 }
 
 pub fn answer(mut out: std.bytes.Bytes, status: str, extra: str, body: str) {
