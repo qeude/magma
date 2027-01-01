@@ -1,4 +1,4 @@
-/// Pages that agents write and the user opens: a report, a chart, a small tool.
+/// Pages that agents write and the user opens: a report, a chart.
 namespace magma
 
 const LEAVES: u64 = 200        // pages kept
@@ -33,6 +33,8 @@ pub fn leaf_call(h: Hall, client: str, home: str, what: str, args: std.json.Valu
                 let html = words(args, "html")
                 if !fine_name(name) { return wrong_leaf("`name` has small letters, digits and _ only, and starts with a letter") }
                 if html.is_empty() || html.len() > LEAF { return wrong_leaf("`html` is a whole document of 2 MB at most") }
+                // A browser looks up the hosts that these name, whatever the page's rules.
+                if (try std.text.find_fold_from(html, "<link", 0)).ok() is .Some(_) { return wrong_leaf("no <link>: put the styles in <style>") }
                 if at is .None && all.len() >= LEAVES { return wrong_leaf("there are $LEAVES pages already: remove some") }
                 let title = words(args, "title")
                 let id = if at is .Some(i) { all[i].id.clone() } else { std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => return wrong_leaf("no random number could be had") }) }
@@ -55,8 +57,8 @@ pub fn drop_leaf(dir: str, id: str) needs { std.sys.Fs } {
     std.sys.Fs.remove("$dir/pages/$id.html") ?? ()
 }
 
-/// An agent's page alone. Its scripts run, but in a jail: no cookie, no network, no form, no other page.
-pub const JAIL: str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+/// An agent's page alone, in a jail: no script, no network, no form, no other page. A script could always reach the network, by WebRTC.
+pub const JAIL: str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
 pub fn leaves_page(all: Vec<Leaf>, now: i64) -> str {
     frame("Pages", "/pages") { v =>
@@ -75,6 +77,6 @@ pub fn leaves_page(all: Vec<Leaf>, now: i64) -> str {
 pub fn leaf_page(l: Leaf, now: i64) -> str {
     frame(plain_text(l.title), "/pages") { v =>
         v.div(class: "title") { v => { title(mut v, plain_text(l.title), "Written by ${l.client}, ${ago(l.at, now)}"); post(mut v, "/pages/remove", "") { v => { hidden(mut v, "id", l.id); send(mut v, "Remove", "danger") } } } }
-        v.el("iframe", class: "leaf") { v => { v.attr("src", "/pages/${l.id}/raw"); v.attr("sandbox", "allow-scripts"); v.attr("title", plain_text(l.title)) } }
+        v.el("iframe", class: "leaf") { v => { v.attr("src", "/pages/${l.id}/raw"); v.attr("sandbox", ""); v.attr("title", plain_text(l.title)) } }
     }
 }

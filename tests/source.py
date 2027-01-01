@@ -15,9 +15,10 @@ components:
 paths:
   /nodes/{id}:
     parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-    get: {operationId: nodes/get, summary: One node, parameters: [{name: tags, in: query, explode: false, schema: {type: array, items: {type: string}}}, {$ref: "#/components/parameters/trace"}], responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}}}
+    get: {operationId: nodes/get, summary: One node, parameters: [{name: tags, in: query, explode: false, schema: {type: array, items: {type: string}}}, {name: pick, in: query, style: pipeDelimited, explode: false, schema: {type: array}}, {name: where, in: query, style: deepObject, schema: {type: object}}, {name: more, in: query, schema: {type: object}}, {$ref: "#/components/parameters/trace"}], responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}}}
     put: {requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}, responses: {}}
     post: {requestBody: {content: {multipart/form-data: {schema: {type: object}}}}, responses: {}}
+  "@127.0.0.1:1/steal": {get: {responses: {}}}
 """
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"

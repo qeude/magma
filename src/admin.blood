@@ -135,6 +135,7 @@ fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.s
     let rx = std.bytes.Bytes.new()
     let end = std.sys.Clock.now() + 40000000000
     while rx.is_empty() || rx.view_of()[rx.len() - 1] != '\n' {
+        if rx.len() > 50331648 { break }
         let now = std.sys.Clock.now()
         if now >= end || (child.read_stdout_within(mut rx, end - now) catch { _ => 0 }) == 0 { break }
     }
@@ -184,7 +185,7 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
                 if r.path == "/pages/${l.id}/raw" {
                     // In its frame only: alone, it could pass for a page of Magma.
                     if header(r.head, "sec-fetch-dest") != "iframe" { return go("/pages/${l.id}") }
-                    return Reply { status: "200 OK", policy: JAIL, body: std.sys.Fs.read_text("${h.dir}/pages/${l.id}.html") catch { _ => "" } }
+                    return Reply { status: "200 OK", policy: JAIL, heads: "X-DNS-Prefetch-Control: off\r\n", body: std.sys.Fs.read_text("${h.dir}/pages/${l.id}.html") catch { _ => "" } }
                 }
             } }
             if r.path.starts_with("/clients/") { for p in b.settings.profiles { if p.name == name { return Reply { status: "200 OK", body: client_page(p, "", "") } } } }
@@ -268,10 +269,13 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             go("/sources/$name")
         },
         "/sources/remove" => {
-            let why = change(h, "sources/$name: removed", { mut set => { set.sources.retain({ s => s.name != name }); "" } })
+            let why = change(h, "sources/$name: removed", { mut set =>
+                set.sources.retain({ s => s.name != name })
+                // Its token goes too: a source of the same name must not get it.
+                if fine_name(name) { for x in ["tokens/$name.json", "tokens/$name.lock", "rest/$name.json"][..].to_vec() { std.sys.Fs.remove("${h.dir}/$x") ?? () } }
+                ""
+            })
             if !why.is_empty() { return bad(why) }
-            // Its token goes too: a source of the same name must not get it.
-            if fine_name(name) { for x in ["tokens/$name.json", "tokens/$name.lock", "rest/$name.json"][..].to_vec() { std.sys.Fs.remove("${h.dir}/$x") ?? () } }
             again = true
             go("/sources")
         },
@@ -283,7 +287,7 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
                         for k in a.trips.keys() { if a.trips.lookup(k) is .Some(t) { if now - t.at > 900 { let _ = a.trips.remove(k) } } }
                         a.trips.insert(state.clone(), trip.clone())
                     }
-                    Reply { status: "200 OK", body: leave_page(s.name, url) }
+                    Reply { status: "200 OK", body: leave_page(s.name, url, trip.url) }
                 },
                 .NeedsClient { why } => Reply { status: "200 OK", body: source_page(b, s, now, why, true) },
                 .Shut { why } => Reply { status: "400 Bad Request", body: source_page(b, s, now, why, false) },

@@ -14,7 +14,7 @@ At rest the whole takes about 4 MB of memory with 1000 tools. What needs more st
 
 - MCP servers over HTTP, with a key, or by signing in from Magma's web page (OAuth). Magma renews the token.
 - Local MCP servers, started when needed, which see only the environment you give them.
-- HTTP APIs, from their OpenAPI 3, Swagger 2 or Google description: each operation becomes a tool, and anything but reading waits for your approval. Give its address on the web page. Operations that take a form or a file are left out.
+- HTTP APIs, from their OpenAPI 3, Swagger 2 or Google description: each operation becomes a tool, and anything but reading waits for your approval. Give its address on the web page. Operations that take a form or a file are left out. A YAML description of several megabytes takes too long to read: give its JSON form.
 
 ## Use
 
@@ -72,7 +72,7 @@ Written on the server, without JavaScript or anything from elsewhere. It shows t
 
 ### Pages
 
-An agent can keep an HTML page for you, such as a report or a chart, with `tools.pages.save({ name, title, html })`. You open it on the web page. It runs in a frame that gives it no network, no form and no access to your session.
+An agent can keep an HTML page for you, such as a report or a chart, with `tools.pages.save({ name, title, html })`. You open it on the web page. It is shown in a frame without scripts, network or forms, and has no access to your session.
 
 ### Journal
 

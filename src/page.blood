@@ -199,7 +199,7 @@ pub fn sources_page(b: Book, now: i64, why: str) -> str {
                         v.select { v => { v.attr("name", "kind"); v.option("mcp", "An MCP server", true); v.option("api", "An HTTP API with an OpenAPI description", false) } }
                         v.span(class: "hint") { v => v.text("Each operation of an API becomes a tool. The descriptions of Google's APIs work too.") }
                     }
-                    v.div(class: "row") { v => field(mut v, "Address", "url", "url", "Of the MCP server, or of the API's description in JSON or YAML.", [("required", ""), ("placeholder", "https://example.com/mcp")]) }
+                    v.div(class: "row") { v => field(mut v, "Address", "url", "url", "Of the MCP server, or of the API's description: JSON, or YAML when it is not too long.", [("required", ""), ("placeholder", "https://example.com/mcp")]) }
                     field(mut v, "Header for its key", "header", "text", "Only if it takes a key. To sign in instead, leave both empty.", [("placeholder", "Authorization"), ("autocomplete", "off")])
                     field(mut v, "Key", "value", "password", "As the header wants it, often: Bearer, a space, then the key.", [("autocomplete", "off")])
                 }
@@ -243,11 +243,14 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
     }
 }
 
-pub fn leave_page(name: str, url: str) -> str {
-    let host = url[8..].clone()
-    let to = host[..host.find("/") ?? host.len()].clone()
+fn host_of(url: str) -> str { let h = url[(url.find("://") ?? 0) + 3..].clone(); h[..h.find("/") ?? h.len()].clone() }
+
+/// `token`: where the code they bring back is changed for a token, which the user must know when it is elsewhere.
+pub fn leave_page(name: str, url: str, token: str) -> str {
+    let to = host_of(url)
     frame("Sign in", "/sources") { v =>
         title(mut v, "Sign in to $name", "You will come back here once you have agreed.")
+        if host_of(token) != to { v.p(class: "note") { v => v.text("${host_of(token)} will then get the access you give, and hand it to Magma. Go on only if it belongs to the same provider.") } }
         v.div(class: "acts") { v => { v.link(url, class: "btn first") { v => v.text("Continue to $to") }; v.link("/sources/$name", class: "btn plain") { v => v.text("Cancel") } } }
     }
 }

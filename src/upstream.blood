@@ -101,43 +101,61 @@ fn read(s: Source, h: Heard, session: str) -> Said {
 
 // ---- REST ----
 
-/// What the catalog keeps of a REST tool: how to call it.
+/// A list or an object of the query, when its parts are not simply repeated. `by`: what stands between them, or "spread" (an object's as a=1&b=2), "deep" (name[a]=1), "json".
 @derive(std.Json)
-/// `joined`: the lists of the query given as a,b. `header`: the arguments sent as headers. `kind`: what the body is.
-pub struct Route { method: str, path: str, query: Vec<str>, body: bool, joined: Vec<str> = [], header: Vec<str> = [], kind: str = "application/json" }
+pub struct Way { name: str, by: str }
+/// What the catalog keeps of a REST tool: how to call it. `header`: the arguments sent as headers. `kind`: what the body is.
+@derive(std.Json)
+pub struct Route { method: str, path: str, query: Vec<str>, body: bool, ways: Vec<Way> = [], header: Vec<str> = [], kind: str = "application/json" }
 
 /// Whether a text holds a line end or another control character.
 pub fn odd(s: str) -> bool { for c in std.bytes.of_str(s) { if c < 32 || c == 127 { return true } }; false }
 fn plain(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
+/// The parts of a list, or an object as key, value, key, value; else the value alone.
+fn parts(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, values } { for i in 0..keys.len() { out.push(keys[i].clone()); out.push(plain(values[i])) } }
+    else if v.is_array() { for i in 0..v.len() { out.push(plain(v.at(i) ?? .Null)) } }
+    else { out.push(plain(v)) }
+    out
+}
 
 /// `{name}` in the path and the query come from the arguments; `body` is sent as it is.
 fn rest(s: Source, token: str, route: str, args: std.json.Value) -> Letter fails { std.json.Bad } {
     let r = std.json.decode<Route>(route)?
-    let path = r.path.clone()
+    // Never glued to the host's name.
+    let path = if r.path.starts_with("/") || s.url.ends_with("/") && !r.path.contains("@") { r.path.clone() } else { "/${r.path}" }
     while path.contains("{") {
         let a = path.find("{") ?? 0
         let b = path.find("}") ?? a
         if b <= a { break }
-        // One segment only: a slash in an argument must not reach another address.
-        let given = plain(member(args, path[a + 1..b].clone().replace("+", "")))
-        path = "${path[..a]}${escape(if given == "." || given == ".." { "" } else { given })}${path[b + 1..]}"
+        let name = path[a + 1..b].clone()
+        // One segment only, unless the API says otherwise: a slash in an argument must not reach another address.
+        let open = name.starts_with("+")
+        let given: Vec<str> = []
+        for p in parts(member(args, if open { name[1..] } else { name[..] })) {
+            let steps: Vec<str> = if open { p.split("/") } else { [p.clone()] }
+            given.push(std.text.join(steps.map({ x => if x == "." || x == ".." { "" } else { escape(x) } }), "/"))
+        }
+        path = "${path[..a]}${std.text.join(given, ",")}${path[b + 1..]}"
     }
     let asked: Vec<str> = []
     for q in r.query {
         let v = member(args, q)
         if v.is_null() { continue }
-        if v.is_array() && r.joined.contains(q) {
-            let parts: Vec<str> = []
-            for i in 0..v.len() { parts.push(escape(plain(v.at(i) ?? .Null))) }
-            asked.push("${escape(q)}=${std.text.join(parts, ",")}")
-        } else if v.is_array() { for i in 0..v.len() { asked.push("${escape(q)}=${escape(plain(v.at(i) ?? .Null))}") } } else { asked.push("${escape(q)}=${escape(plain(v))}") }
+        let by = ""
+        for w in r.ways { if w.name == q { by = w.by.clone() } }
+        if by == "json" { asked.push("${escape(q)}=${escape(v.encode())}") }
+        else if v.is_array() && (by.is_empty() || by == "spread" || by == "deep") { for i in 0..v.len() { asked.push("${escape(q)}=${escape(plain(v.at(i) ?? .Null))}") } }
+        else if v is .Object { keys, values } && (by == "spread" || by == "deep") { for i in 0..keys.len() { asked.push("${if by == "deep" { "${escape(q)}%5B${escape(keys[i])}%5D" } else { escape(keys[i]) }}=${escape(plain(values[i]))}") } }
+        else { asked.push("${escape(q)}=${std.text.join(parts(v).map({ x => escape(x) }), if by.len() != 1 || by == "," { "," } else { escape(by) })}") }
     }
     let heads = s.headers.clone()
     if !token.is_empty() { heads.push("Authorization: Bearer $token") }
     for k in r.header {
         let v = member(args, k)
         // A line end would begin another header.
-        if !v.is_null() && !odd(k) && !odd(plain(v)) { heads.push("$k: ${plain(v)}") }
+        if !v.is_null() && !odd(k) && !odd(std.text.join(parts(v), ",")) { heads.push("$k: ${std.text.join(parts(v), ",")}") }
     }
     let body = member(args, "body")
     if r.body { heads.push("Content-Type: ${if odd(r.kind) { "application/json" } else { r.kind }}") }
