@@ -36,4 +36,4 @@ Your contribution is under the licence of the project, MIT.
 
 ## Publish a version
 
-For the maintainer: Actions, release, Run workflow. Or `gh workflow run release -f bump=minor`. It builds the tip of `main`, if its checks passed. After the very first one, make the image public in the settings of its package: GitHub starts it private.
+For the maintainer: Actions, release, Run workflow. Or `gh workflow run release -f bump=minor`. It builds the tip of `main`, if its checks passed.
