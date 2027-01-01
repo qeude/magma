@@ -10,6 +10,8 @@ pub struct Letter { method: str, url: str, heads: Vec<str>, body: str }
 
 const SPEAKS: str = "2025-06-18"
 const MOST: u64 = 20000000
+pub const FULL: u64 = 50331648     // bytes of the answers to what is asked together
+const VALUES: u64 = 500000         // values in one answer: each takes about 130 bytes
 
 fn lost(why: str) -> Heard { Heard { status: 0, session: "", body: why.clone() } }
 
@@ -29,6 +31,7 @@ pub fn carry(door: str, all: Vec<Letter>) -> Vec<Heard> needs { Out } {
     while at < say.len() { at += std.sys.Net.send_from(fd, say, at) catch { _ => return out } }
     let rx = std.bytes.Bytes.new()
     let left = all.len()
+    let size: u64 = 0
     while left > 0 {
         let got = std.sys.Net.recv_upto(fd, mut rx, 65536) catch { _ => return out }
         if got == 0 { return out }
@@ -42,7 +45,8 @@ pub fn carry(door: str, all: Vec<Letter>) -> Vec<Heard> needs { Out } {
             if n[0] == 0 || n[0] > all.len() || n[2] + n[3] > MOST { return out }
             let from = nl + 1
             if rx.len() < from + n[2] + n[3] { break }
-            out[n[0] - 1] = Heard { status: n[1], session: std.text.from_utf8_lossy(rx.view_of()[from..from + n[2]]), body: std.text.from_utf8_lossy(rx.view_of()[from + n[2]..from + n[2] + n[3]]) }
+            size += n[3]
+            out[n[0] - 1] = if size > FULL { size -= n[3]; lost("the answer came, but was dropped: those to calls made together hold 48 MB at most. Make fewer at once") } else { Heard { status: n[1], session: std.text.from_utf8_lossy(rx.view_of()[from..from + n[2]]), body: std.text.from_utf8_lossy(rx.view_of()[from + n[2]..from + n[2] + n[3]]) } }
             rx.consume(from + n[2] + n[3])
             left -= 1
         }
@@ -73,13 +77,23 @@ fn letter(s: Source, token: str, session: str, id: u64, method: str, params: str
     Letter { method: "${reach(s)}POST", url: s.url.clone(), heads, body: "{\"jsonrpc\":\"2.0\",${if id == 0 { "" } else { "\"id\":$id," }}$ask" }
 }
 
-/// The answer to a question, alone or among the events of a stream.
-fn message(body: str) -> std.json.Value {
-    if body.trim().starts_with("{") { return std.json.Value.parse(body) catch { _ => .Null } }
+/// The JSON of an answer: all of it, or that of each event of a stream.
+fn pieces(body: str) -> Vec<str> {
+    if body.trim().starts_with("{") { return [body.clone()] }
+    let out: Vec<str> = []
     for event in body.replace("\r\n", "\n").split("\n\n") {
         let data: Vec<str> = []
         for l in event.lines() { if l.starts_with("data:") { data.push(l[5..].clone()) } }
-        let v: std.json.Value = std.json.Value.parse(std.text.join(data, "\n")) catch { _ => continue }
+        if !data.is_empty() { out.push(std.text.join(data, "\n")) }
+    }
+    out
+}
+
+/// The answer to a question, alone or among the events of a stream.
+fn message(body: str) -> std.json.Value {
+    if body.trim().starts_with("{") { return std.json.Value.parse(body) catch { _ => .Null } }
+    for p in pieces(body) {
+        let v: std.json.Value = std.json.Value.parse(p) catch { _ => continue }
         if !member(v, "id").is_null() && member(v, "method").is_null() { return v }
     }
     .Null
@@ -92,10 +106,13 @@ fn silence(s: Source, h: Heard) -> str { if h.status == 0 { "${s.name}: ${h.body
 fn greet(door: str, s: Source, token: str) -> Said needs { Out } {
     if !s.command.is_empty() { return Said { result: .Null, trouble: "", session: "-" } }
     let h = carry(door, [letter(s, token, "", 1, "initialize", "{\"protocolVersion\":\"$SPEAKS\",\"capabilities\":{},\"clientInfo\":{\"name\":\"magma\",\"version\":\"0.1\"}}")])[0].clone()
-    if member(message(h.body), "result").is_null() { return Said { result: .Null, trouble: silence(s, h), session: "", status: h.status } }
+    if dense(h.body) || member(message(h.body), "result").is_null() { return Said { result: .Null, trouble: silence(s, h), session: "", status: h.status } }
     let _ = carry(door, [letter(s, token, h.session, 0, "notifications/initialized", "")])
     Said { result: .Null, trouble: "", session: if h.session.is_empty() { "-" } else { h.session.clone() } }
 }
+
+/// Whether an answer would take too much memory once read.
+fn dense(body: str) -> bool { pieces(body).any({ p => crowded(std.bytes.of_str(p), VALUES) }) }
 
 fn read(s: Source, h: Heard, session: str) -> Said {
     let m = message(h.body)
@@ -257,34 +274,34 @@ pub fn save_private(file: str, text: str) needs { std.sys.Fs } fails { std.sys.I
 /// A question to a source. `session`: "" when none is open yet. `route`: how to call a REST tool, whose arguments are `args`.
 pub struct Query { source: Source, method: str, params: str, session: str, route: str = "", args: std.json.Value = .Null }
 
-/// Asks all at once. `again`: those whose source forgot the session are asked once more, in a new one.
-pub fn ask_all(door: str, dir: str, lock: std.sync.Mutex<u64>, all: Vec<Query>, again: bool) -> Vec<Said> needs { Out } {
+/// Asks all at once, and gives each answer with its place as soon as it is read: one at a time is in memory. `again`: those whose source forgot the session are asked once more, in a new one.
+pub fn ask_all(door: str, dir: str, lock: std.sync.Mutex<u64>, all: Vec<Query>, again: bool, give: |u64, Said| -> ()) needs { Out } {
     let open: Map<str, str> = Map.new()
     let tokens: Map<str, str> = Map.new()
-    let out: Vec<Said> = []
+    let sessions: Vec<str> = []
     let sent: Vec<u64> = []
     let bag: Vec<Letter> = []
     for i in 0..all.len() {
         let q = all[i].clone()
         let s = q.source.clone()
-        out.push(Said { result: .Null, trouble: "${s.name} did not answer", session: "-" })
+        sessions.push("-")
         // Two sources may share a name: neither gets what belongs to the other.
         let whose = "${s.name} ${s.connection} ${s.url}"
         if s.oauth && tokens.lookup(whose) is .None { tokens.insert(whose.clone(), token_of(door, dir, lock, s)) }
         let token = if s.oauth { tokens.lookup(whose) ?? "" } else { "" }
         if !q.route.is_empty() {
-            bag.push(rest(s, token, q.route, q.args) catch { _ => continue })
+            bag.push(rest(s, token, q.route, q.args) catch { _ => { give(i, Said { result: .Null, trouble: "${s.name} did not answer", session: "-" }); continue } })
             sent.push(i)
             continue
         }
         let session = if q.session.is_empty() { open.lookup(whose) ?? "" } else { q.session.clone() }
         if session.is_empty() {
             let g = greet(door, s, token)
-            if !g.trouble.is_empty() { out[i] = g; continue }
+            if !g.trouble.is_empty() { give(i, g); continue }
             session = g.session.clone()
         }
         open.insert(whose.clone(), session.clone())
-        out[i].session = session.clone()
+        sessions[i] = session.clone()
         bag.push(letter(s, token, session, bag.len() + 1, q.method, q.params))
         sent.push(i)
     }
@@ -294,19 +311,24 @@ pub fn ask_all(door: str, dir: str, lock: std.sync.Mutex<u64>, all: Vec<Query>, 
     for k in 0..sent.len() {
         let i = sent[k]
         let s = all[i].source.clone()
-        if !all[i].route.is_empty() { out[i] = read_rest(s, heard[k]); out[i].status = heard[k].status; continue }
-        let session = out[i].session.clone()
+        if !all[i].route.is_empty() {
+            let r = if crowded(std.bytes.of_str(heard[k].body), VALUES) { Said { result: .Null, trouble: "${s.name} $STUFFED", session: "-" } } else { read_rest(s, heard[k]) }
+            r.status = heard[k].status
+            give(i, r)
+            continue
+        }
+        let session = sessions[i].clone()
         if again && session != "-" && (heard[k].status == 404 || heard[k].status == 400) { let q = all[i].clone(); q.session = ""; gone.push(q); places.push(i); continue }
-        if all[i].method == "tools/list" && parts_in(heard[k].body) > PARTS { out[i].trouble = "${s.name} gives $HEAVY"; continue }
-        out[i] = read(s, heard[k], session)
-        out[i].status = heard[k].status
+        let list = all[i].method == "tools/list"
+        let much = if list { parts_in(heard[k].body) > PARTS } else { dense(heard[k].body) }
+        let r = if much { Said { result: .Null, trouble: "${s.name} ${if list { "gives $HEAVY" } else { STUFFED }}", session: session.clone() } } else { read(s, heard[k], session) }
+        r.status = heard[k].status
+        give(i, r)
     }
-    if !gone.is_empty() {
-        let found = ask_all(door, dir, lock, gone, false)
-        for k in 0..found.len() { out[places[k]] = found[k].clone() }
-    }
-    out
+    if !gone.is_empty() { ask_all(door, dir, lock, gone, false, { k, r => give(places[k], r) }) }
 }
+
+const STUFFED: str = "gave an answer with too much in it: 500,000 values at most. Ask for less"
 
 const PARTS: u64 = 1000000        // values in such a list: each takes far more memory than its text
 const LISTED: u64 = 5000          // tools of one source
@@ -333,7 +355,8 @@ pub fn gather(door: str, dir: str, lock: std.sync.Mutex<u64>, s: Source) -> Said
     let seen: Vec<str> = []
     let start = std.sys.Clock.now()
     for _ in 0..50u64 {
-        let said = ask_all(door, dir, lock, [Query { source: s.clone(), method: "tools/list", params: page.clone(), session: session.clone() }], true)[0].clone()
+        let said = Said { result: .Null, trouble: "${s.name} did not answer", session: "-" }
+        ask_all(door, dir, lock, [Query { source: s.clone(), method: "tools/list", params: page.clone(), session: session.clone() }], true, { _k, r => said = r.clone() })
         if !said.trouble.is_empty() { return said }
         session = said.session.clone()
         let list = member(said.result, "tools")

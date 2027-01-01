@@ -31,7 +31,7 @@ fn whole(r: std.json.Value) -> str {
     let content = member(r, "content")
     if content.len() != 1 || !member(r, "structuredContent").is_null() { return all }
     let text = words(content.at(0) ?? .Null, "text").trim()
-    if !text.starts_with("{") { return all }
+    if !text.starts_with("{") || crowded(std.bytes.of_str(text), VALUES) { return all }
     let v: std.json.Value = std.json.Value.parse(text) catch { _ => return all }
     "${all[..all.len() - 1]},\"structuredContent\":${v.encode()}}"
 }
@@ -84,23 +84,27 @@ fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, run: u64, end: 
         made.push(q.clone())
     }
     // Sixteen at a time: code may ask for hundreds.
-    let said: Vec<Said> = []
-    let start = std.sys.Clock.now()
-    while said.len() < far.len() && std.sys.Clock.now() < end && !h.shelf.with({ mut s => s.lost(run) }) { for r in ask_all(h.door, h.dir, h.tokens, far.slice(said.len(), std.num.min(said.len() + 16, far.len())), true) { said.push(r.clone()) } }
-    let ms = (std.sys.Clock.now() - start) / 1000000
-    for i in 0..said.len() {
-        let r = said[i].clone()
-        sessions.insert(mark(far[i].source), r.session.clone())
-        let wrong = if !r.trouble.is_empty() { r.trouble.clone() } else if member(r.result, "isError").as_bool() ?? false { words(member(r.result, "content").at(0) ?? .Null, "text") } else { "" }
-        let result = if !r.trouble.is_empty() { "{\"ok\":false,\"error\":{\"code\":\"upstream_error\",\"message\":${quote(r.trouble)}}}" }
-            else if member(r.result, "isError").as_bool() ?? false { "{\"ok\":false,\"error\":{\"code\":\"tool_error\",\"message\":${quote(wrong)},\"details\":${r.result.encode()}}}" }
-            else { "{\"ok\":true,\"data\":${whole(r.result)}}" }
-        out = "$out{\"id\":${made[i].id},\"result\":$result}\n"
-        let good = r.trouble.is_empty() && !(member(r.result, "isError").as_bool() ?? false)
-        // What a source says of a failure may hold the user's data: only that it did not answer is written.
-        let n = Note { at, client: who.name.clone(), what: made[i].path.clone(), how: if good { "done" } else { "failed" }, ms, why: if r.trouble.is_empty() { "" } else { in_short(far[i].source.name, r.status) } }
-        if page.contains(made[i].id) { decided.push(n.clone()) }
-        notes.push(n)
+    let asked: u64 = 0
+    while asked < far.len() && std.sys.Clock.now() < end && !h.shelf.with({ mut s => s.lost(run) }) {
+        // The runner has no room for more.
+        if out.len() > FULL { for q in made[asked..].to_vec() { out = "$out${refused(q.id, "upstream_error", "this call was not made: the answers to those before it fill 48 MB already. Make fewer at once")}" }; break }
+        let from = asked
+        asked = std.num.min(from + 16, far.len())
+        let start = std.sys.Clock.now()
+        let done: Vec<(u64, Note)> = []
+        ask_all(h.door, h.dir, h.tokens, far.slice(from, asked), true, { k, r =>
+            let i = from + k
+            sessions.insert(mark(far[i].source), r.session.clone())
+            let bad = member(r.result, "isError").as_bool() ?? false
+            let result = if !r.trouble.is_empty() { "{\"ok\":false,\"error\":{\"code\":\"upstream_error\",\"message\":${quote(r.trouble)}}}" }
+                else if bad { "{\"ok\":false,\"error\":{\"code\":\"tool_error\",\"message\":${quote(words(member(r.result, "content").at(0) ?? .Null, "text"))},\"details\":${r.result.encode()}}}" }
+                else { "{\"ok\":true,\"data\":${whole(r.result)}}" }
+            out = "$out{\"id\":${made[i].id},\"result\":$result}\n"
+            // What a source says of a failure may hold the user's data: only that it did not answer is written.
+            done.push((made[i].id, Note { at, client: who.name.clone(), what: made[i].path.clone(), how: if r.trouble.is_empty() && !bad { "done" } else { "failed" }, why: if r.trouble.is_empty() { "" } else { in_short(far[i].source.name, r.status) } }))
+        })
+        let ms = (std.sys.Clock.now() - start) / 1000000
+        for x in done { let n = x.1.clone(); n.ms = ms; if page.contains(x.0) { decided.push(n.clone()) }; notes.push(n) }
     }
     write_notes(h, notes, decided)
     out

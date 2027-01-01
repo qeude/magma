@@ -78,7 +78,12 @@ One client cannot take everything from the others. When agents share a key, they
 | Requests that wait for a run | 48 | 96 |
 | One call that waits for you | 1 MB, or about 10,000 values | |
 | All those that wait for you | 4 MB | 16 MB |
+| Requests, code and answers on their way | 64 MB | |
 | Pages | 200 | 600 |
+
+Magma stops reading from a connection that leaves more than 64 KB of answers unread, and goes on once they are read. Above 64 MB, a client gets an error for new work, and the answers on their way still come.
+
+When all the places of runs that wait are taken, the oldest result that nobody has asked for gives its place.
 
 A run ends when its client closes the connection, unless it has asked for your approval: the client can then come back to it with `resume`. [What an agent writes](sandbox.md#limits) has the limits of one run.
 

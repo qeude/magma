@@ -76,6 +76,8 @@ Magma asks each source for its tools when it starts, every six hours, on SIGHUP,
 
 One source may give up to 5000 tools, 16 MB, 1,000,000 values in their schemas, and 5 minutes of waiting. Beyond that its list is refused, and it keeps the tools it had.
 
+An answer may have 16 MB and 500,000 values, and those to calls made together 48 MB. What is beyond is refused, and the agent is told so.
+
 When a sign-in cannot be renewed, Magma waits a minute before it tries again.
 
 `http://127.0.0.1:4790/health` needs no key and names nobody:

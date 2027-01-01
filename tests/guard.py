@@ -1,6 +1,6 @@
 """What the page shows, what an agent cannot get around, and what one client cannot take from the others.  python3 tests/guard.py
-Three servers at once, each with its own checks. BUILD: the folder of the programs, build/ unless given."""
-import concurrent.futures as cf, hashlib, html, http.client, json, os, pathlib, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
+Five servers at once, each with its own checks. BUILD: the folder of the programs, build/ unless given."""
+import concurrent.futures as cf, hashlib, html, http.client, json, os, pathlib, re, select, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 root = pathlib.Path(__file__).resolve().parent.parent; BUILD = pathlib.Path(os.environ.get("BUILD") or root / "build").resolve()
 def port():
@@ -31,6 +31,7 @@ class Source(BaseHTTPRequestHandler):
         m = json.loads(raw); w = m.get("method")
         if w == "tools/call":
             got.append((m["params"]["name"], raw))
+            if m["params"]["name"] == "echo" and "dense" in m["params"]["arguments"]: return self.say({"jsonrpc": "2.0", "id": m["id"], "result": {"structuredContent": [[]] * 3_000_000}})
             if m["params"]["name"] == "slow": slow[0] += 1; time.sleep(m["params"]["arguments"].get("s", .3))
         self.say({"jsonrpc": "2.0", "id": m.get("id"), "result": {"tools": TOOLS} if w == "tools/list" else {"content": [{"type": "text", "text": "done"}]} if w == "tools/call" else {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "x", "version": "1"}}})
     do_GET = do_DELETE = do_PUT = do_POST
@@ -44,10 +45,10 @@ ROUTES = {"tools": [{"name": "node.drop", "description": "drops a node", "inputS
                     {"name": "file.get", "description": "a file", "inputSchema": free, "route": {"method": "GET", "path": "/files/{+path}", "query": ["q"], "body": False}}]}
 
 class Server:
-    def __init__(self, bin=BUILD, url="", **rules):
-        self.d = tempfile.mkdtemp(); self.P = port(); self.jar = {}; os.makedirs(f"{self.d}/rest"); pathlib.Path(self.d, "rest/api.json").write_text(json.dumps(ROUTES)); key = lambda k: hashlib.sha256(k.encode()).hexdigest()
-        pathlib.Path(self.d, "settings.json").write_text(json.dumps({"port": self.P, "url": url, "profiles": [{"name": n, "key": key(n), "allow": ["*"], "risky": ["fake.a.allowed"], "approval": "page", **rules} for n in ("one", "two")],
-            "sources": [{"name": "fake", "connection": "a", "url": f"http://127.0.0.1:{SP}/mcp"}, {"name": "api", "connection": "a", "url": f"http://127.0.0.1:{SP}/api", "rest": True}]}))
+    def __init__(self, bin=BUILD, url="", more=(), before=None, **rules):
+        self.d = tempfile.mkdtemp(); self.P = port(); self.jar = {}; os.makedirs(f"{self.d}/rest"); pathlib.Path(self.d, "rest/api.json").write_text(json.dumps(ROUTES)); pathlib.Path(self.d, "rest/net.json").write_text(json.dumps({"tools": ROUTES["tools"][:1]})); key = lambda k: hashlib.sha256(k.encode()).hexdigest()
+        pathlib.Path(self.d, "settings.json").write_text(json.dumps({"port": self.P, "url": url, "profiles": [{"name": n, "key": key(n), "allow": ["*"], "risky": ["fake.a.allowed"], "approval": "page", **rules} for n in ("one", "two", "three")],
+            "sources": [{"name": "fake", "connection": "a", "url": f"http://127.0.0.1:{SP}/mcp"}, {"name": "api", "connection": "a", "url": f"http://127.0.0.1:{SP}/api", "rest": True}, {"name": "net", "connection": "a", "url": "https://api.example/v1", "rest": True, "network": "public"}, *more]})); before and before(pathlib.Path(self.d))
         self.p = subprocess.Popen([BUILD / "magma", "serve", self.d, bin], stderr=subprocess.DEVNULL); STARTED.append(self.p)
         until(lambda: self.health().get("tools"))
     def health(self):
@@ -97,9 +98,10 @@ def seen():
     r = s.run(f"return (await Promise.all([{F}silent({{}}), {F}allowed({{}}), {F}reads({{}}), {F}turns({{}})])).map(x=>x.ok)"); W = [w["path"] for w in r.get("waiting", [])]; b = s.web("/")[1]; s.answer(r, "no"); check("tools: one whose source says nothing asks first, unless the client may use it", W == ["fake.a.silent", "fake.a.turns"] and "does not say whether this tool" in b, r)
     b = s.web("/sources/fake")[1]; s.web("/sources/allow", {"name": "fake", "client": "one", "tool": ["silent", "nothing"]}); r = [s.run(f"return (await {F}silent({{}})).ok", key=k) for k in ("one", "two")]; check("tools: the page lets one client use it", 'value="silent"' in b and 'value="wipe"' not in b and r[0].get("result") is True and "waiting" in r[1] and "fake.a.silent" in s.web("/clients/one")[1], r)
     check("tools: nothing is new at first", "since you last looked" not in b and "New or changed" not in s.web("/")[1])
-    TOOLS = [t for t in BASE if t["name"] != "turns"] + [{"name": "turns", "inputSchema": free, "annotations": safe}, {"name": "added", "inputSchema": free, "annotations": {"readOnlyHint": True}}]; s.p.send_signal(signal.SIGHUP); until(lambda: s.health().get("tools") == 12)
+    TOOLS = [t for t in BASE if t["name"] != "turns"] + [{"name": "turns", "inputSchema": free, "annotations": safe}, {"name": "added", "inputSchema": free, "annotations": {"readOnlyHint": True}}]; s.p.send_signal(signal.SIGHUP); until(lambda: s.health().get("tools") == 13)
     code = f"return (await Promise.all([{F}turns({{}}), {F}added({{}}), {F}reads({{}})])).map(x=>x.ok)"; r = s.run(code); W = [w["path"] for w in r.get("waiting", [])]; b = s.web("/")[1]; c = s.web("/sources/fake")[1]; check("tools: a new one, or one no longer said to destroy, asks until it is seen", W == ["fake.a.turns", "fake.a.added"] and "New or changed tools" in b and "no longer said to destroy" in c, (r, W))
-    r.get("waiting") and s.answer(r, "no"); s.web("/sources/seen", {"name": "fake", "tool": ["turns", "added"]}); r = s.run(code); check("tools: then it does not", r.get("result") == [True] * 3 and "New or changed" not in s.web("/")[1], r); TOOLS = BASE
+    r.get("waiting") and s.answer(r, "no"); s.web("/sources/seen", {"name": "fake", "tool": ["turns", "added"]}); r = s.run(code); check("tools: then it does not, and it is among the decisions", r.get("result") == [True] * 3 and ("changed", "sources/fake: 2 tools seen") in {(j["how"], j["what"]) for j in s.lines("decisions")} and "New or changed" not in s.web("/")[1], r); TOOLS = BASE
+    r = s.run("await tools.net.a['node.drop']({id:'1'})"); b = s.web("/")[1]; s.answer(r, "no"); check("page: the address of a source of the internet, as it is sent", "DELETE https://api.example/v1/nodes/1" in b and "~" not in re.sub(r"<[^>]+>", "", b), rows(b))
     # The order of the page.
     r1 = s.run(f"await {F}wipe({{text:'first'}}); await {F}wipe({{text:'third'}})"); r2 = s.run(f"await {F}wipe({{text:'second'}})"); s.answer(r1); q = s.resume([r1["waiting"][0]["id"]]); _, b, h = s.web("/"); check("page: a new call comes last, and the page stays still", 0 < b.find("second") < b.find("third") and not h["Refresh"], (h["Refresh"], rows(b)))
     # The journal.
@@ -152,8 +154,49 @@ def shared():
     r = s.run("let n = 0, e; for (let i = 0; i < 201; i++) { const r = await tools.pages.save({name: 'p' + i, html: 'x'}); if (r.ok) n++; else e = r.error.message } return [n, e]"); o = s.run("return (await tools.pages.save({name: 'mine', html: 'x'})).ok", key="two"); check("one client cannot take all the pages", r.get("result", [0])[0] == 200 and o.get("result") is True, (r, o))
     return s
 
-with cf.ThreadPoolExecutor(3) as x:
-    for f in [x.submit(f) for f in (seen, forged, shared)]:
+# ---- what is not read, and what is left behind ----
+def rss(s): return next(int(l.split()[1]) for l in open(f"/proc/{s.p.pid}/status") if l.startswith("VmRSS")) // 1024
+def unread():
+    s = Server(risky=["*"]); body = json.dumps({"id": 1, "method": "tools/list"}); ask = f"POST /mcp HTTP/1.1\r\nAuthorization: Bearer one\r\nContent-Length: {len(body)}\r\n\r\n{body}".encode(); K = []
+    def pour(b):
+        k = socket.create_connection(("127.0.0.1", s.P)); k.setblocking(False); K.append(k)
+        try: k.sendall(b)
+        except BlockingIOError: pass
+    a = rss(s); pour(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n" * 50000); time.sleep(3); b = rss(s); [pour(ask * 3000) for _ in range(70)]; time.sleep(2); c = rss(s); check(f"answers that nobody reads do not pile up ({a}, {b}, {c} MB)", b - a < 12 and c - b < 25, (a, b, c)); [k.close() for k in K]
+    k = socket.create_connection(("127.0.0.1", s.P)); k.settimeout(10); t = threading.Thread(target=k.sendall, args=(ask * 3000,)); t.start(); time.sleep(1); n = 0; tail = b""
+    try:
+        while n < 3000 and (x := k.recv(1 << 20)): n += (tail + x).count(b"HTTP/1.1 200") - tail.count(b"HTTP/1.1 200"); tail = x[-11:]
+    except OSError: pass
+    check("and who reads them late gets them all", n == 3000, n); k.close()
+    def late(i):
+        k = s.open("return 'x'.repeat(7000000)"); time.sleep(4); k.settimeout(15); n = 0
+        try:
+            while n < 7000000 and (x := k.recv(1 << 20)): n += len(x)
+        except OSError: pass
+        k.close(); return n
+    with cf.ThreadPoolExecutor(16) as x: R = list(x.map(late, range(16)))
+    check("big answers read late are not cut", min(R) >= 7000000, R)
+    def heavy(_):
+        """Most of a request, and its end a second later: who is refused must hear why, and not find the line cut."""
+        b = json.dumps({"id": 1, "method": "tools/call", "params": {"name": "execute", "arguments": {"code": "await tools.fake.a.slow({s:3}) //" + "x" * 3900000}}}).encode(); k = socket.create_connection(("127.0.0.1", s.P)); k.sendall(b"POST /mcp HTTP/1.1\r\nAuthorization: Bearer one\r\nContent-Length: %d\r\n\r\n" % len(b) + b[:3000000]); time.sleep(1); k.sendall(b[3000000:]); return k
+    with cf.ThreadPoolExecutor(30) as x: K = list(x.map(heavy, range(30)))
+    time.sleep(1); o = s.run("return 1", key="two"); [k.setblocking(False) for k in K]; n = sum(b"too much is on its way" in k.recv(999) for k in select.select(K, [], [], 0)[0]); check("code that waits counts: no more of it for its client, and the others go on", 10 <= n <= 20 and o.get("result") == 1, (n, o)); [k.close() for k in K]
+    a = rss(s); r = s.run("const r = await tools.fake.a.echo({dense: 1}); return r.ok || r.error.message", key="two"); hw = next(int(l.split()[1]) for l in open(f"/proc/{s.p.pid}/status") if l.startswith("VmHWM")) // 1024; check("a source's answer with too many values is refused", "too much in it" in str(r), (r, a, hw))
+    return s
+def left():
+    gone = port()
+    def old(d):
+        # What an older Magma leaves, with a source that does not answer any more.
+        (d / "catalog.1.bin").write_text("{}"); (d / "catalog.json").write_text(json.dumps({"bin": "catalog.1.bin", "tools": [{"name": "was", "about": "", "source": 0, "at": 0, "input": 2, "output": 0, "route": 0, "risky": False}], "states": [{"name": "past", "ok": True, "seen": 5, "asked": 5, "tools": 1}]}))
+    s = Server(more=[{"name": "past", "connection": "a", "url": f"http://127.0.0.1:{gone}/mcp"}], before=old).setup(); until(lambda: s.health().get("tools") == 13); wait = "return (await tools.fake.a.wipe({})).ok"
+    b = s.web("/sources/past")[1]; s.web("/sources/allow", {"name": "past", "client": "one", "tool": "was"}); r = s.run("return (await tools.past.a.was({})).error?.code"); check("tools: after an update, those of a source that is away can be allowed too", 'value="was"' in b and r.get("result") == "upstream_error", r)
+    with cf.ThreadPoolExecutor(12) as x: A = list(x.map(lambda _: s.run(wait), range(12))); B = list(x.map(lambda _: s.run(wait, key="two"), range(12)))
+    full = s.run(wait, key="three"); [s.answer(r) for r in A]; until(lambda: sum(j["how"] == "done" and j["what"] == "fake.a.wipe" for j in s.lines()) == 12); time.sleep(.5); r = s.run(wait, key="three")
+    check("results that nobody asks for give their place to any client", all("waiting" in x for x in A + B) and "waiting" not in full and "waiting" in r, (full, r))
+    return s
+
+with cf.ThreadPoolExecutor(5) as x:
+    for f in [x.submit(f) for f in (seen, forged, shared, unread, left)]:
         try: s = f.result(); check("still running", s.p.poll() is None); s.p.terminate()
         except Exception:
             import traceback; traceback.print_exc(); bad += 1
