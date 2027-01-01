@@ -13,6 +13,10 @@ updates:
     labels: [dependencies]
   - package-ecosystem: docker
     directory: /
+    # Built on the oldest Debian that is supported, so that the archives run there too. Moving it is a decision.
+    ignore:
+      - dependency-name: debian
+        update-types: [version-update:semver-major]
     schedule:
       interval: weekly
     # A version just published may be a stolen one: wait a week.
