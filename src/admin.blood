@@ -158,7 +158,7 @@ fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.s
     let v: std.json.Value = std.json.Value.parse(text) catch { _ => return .Err("the description is too big") }
     if words(v, "t") != "done" { return .Err("The description was not read: ${words(v, "error")}.") }
     let at = words(v, "url")
-    if odd(at) || !at.starts_with("https://") && !at.starts_with("http://") { return .Err("The description gives no address for its calls.") }
+    if !proper(at) || !at.starts_with("https://") && !at.starts_with("http://") { return .Err("The description gives no address for its calls.") }
     .Ok((at, text))
 }
 
@@ -265,18 +265,19 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             let value = (f.get("value") ?? "").trim()
             let api = f.get("kind") == .Some("api")
             let made = ""
+            let signs = false
             let why = if !fine_name(name) { "A name has small letters, digits and _ only, and starts with a letter." }
-                else if !url.starts_with("https://") && !url.starts_with("http://") || url.contains(" ") || odd(url) { "The address must start with https:// or http://." }
+                else if !url.starts_with("https://") && !url.starts_with("http://") || !proper(url) { "The address must start with https:// or http://, and name its host plainly." }
                 else if head.contains(":") || head.contains(" ") || odd(head) || odd(value) || head.is_empty() != value.is_empty() { "Give both the name of the header and its value, or neither." }
                 else { "" }
-            if why.is_empty() && api { match describe(h, url) { .Ok(x) => { let (at, text) = x; url = at.clone(); made = text.clone() }, .Err(x) => why = x.clone() } }
+            if why.is_empty() && api { match describe(h, url) { .Ok(x) => { let (at, text) = x; url = at.clone(); made = text.clone(); signs = !words(member(std.json.Value.parse(text) ?? .Null, "signin"), "token").is_empty() || at.starts_with("https://") && host_of(at).ends_with(".googleapis.com") }, .Err(x) => why = x.clone() } }
             if why.is_empty() { why = change(h, "sources/$name: added", { mut set =>
                     if set.sources.any({ s => s.name == name }) { "There is already a source named $name." } else {
                         if api {
                             let good = try { std.sys.Fs.make_dir_all("${h.dir}/rest")?; save_private("${h.dir}/rest/$name.json", made)?; true } catch { _ => false }
                             if !good { return "the description could not be written" }
                         }
-                        set.sources.push(Source { name: name.clone(), connection: "main", rest: api, url: url.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
+                        set.sources.push(Source { name: name.clone(), connection: "main", rest: api, signs: signs, url: url.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
                         ""
                     } }) }
             if !why.is_empty() { return Reply { status: "400 Bad Request", body: sources_page(b, now, why) } }

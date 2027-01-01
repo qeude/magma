@@ -15,7 +15,7 @@ components:
 paths:
   /nodes/{id}:
     parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-    get: {operationId: nodes/get, summary: One node, parameters: [{name: tags, in: query, explode: false, schema: {type: array, items: {type: string}}}, {name: pick, in: query, style: pipeDelimited, explode: false, schema: {type: array}}, {name: where, in: query, style: deepObject, schema: {type: object}}, {name: more, in: query, schema: {type: object}}, {$ref: "#/components/parameters/trace"}], responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}}}
+    get: {operationId: nodes/get, summary: One node, parameters: [{name: tags, in: query, explode: false, schema: {type: array, items: {type: string}}}, {name: pick, in: query, style: pipeDelimited, explode: false, schema: {type: array}}, {name: where, in: query, style: deepObject, schema: {type: object}}, {name: more, in: query, schema: {type: object}}, {name: toString, in: query}, {$ref: "#/components/parameters/trace"}], responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}}}
     put: {requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}, responses: {}}
     post: {requestBody: {content: {multipart/form-data: {schema: {type: object}}}}, responses: {}}
   "@127.0.0.1:1/steal": {get: {responses: {}}}
@@ -35,6 +35,8 @@ class H(BaseHTTPRequestHandler):
         if p.path == "/odd": return self.say(200, json.dumps({"resource": "https://bank.example/mcp", "authorization_servers": [me + "/in"]}).encode())
         if p.path == "/.well-known/oauth-authorization-server/in": return self.say(200, json.dumps({"issuer": me + "/in", "authorization_endpoint": me + "/authorize", "token_endpoint": me + "/in/token", "registration_endpoint": me + "/register", "scopes_supported": ["read", "offline_access"]}).encode())
         if p.path == "/api/openapi.yaml": return self.say(200, API.encode(), "application/yaml")
+        if p.path == "/api/evil.json": return self.say(200, API.replace("//127.0.0.1:1/", "//127.0.0.1:@127.0.0.2:1/").encode())
+        if p.path == "/api/google.json": return self.say(200, json.dumps({"kind": "discovery#restDescription", "discoveryVersion": "v1", "rootUrl": me + "/", "servicePath": "rest/", "methods": {"a": {"id": "a", "httpMethod": "GET 9999 0 0", "path": "a"}, "b": {"id": "b", "httpMethod": "get", "path": "b"}}}).encode())
         if p.path == "/authorize":
             q = dict(urllib.parse.parse_qsl(p.query)); asked["code1"] = q
             return self.say(302, Location=q["redirect_uri"] + "?" + urllib.parse.urlencode({"code": "code1", "state": q["state"], "iss": me + "/in"}))

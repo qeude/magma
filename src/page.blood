@@ -239,7 +239,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
     frame("/sources") { v =>
         v.div(class: "title") { v =>
             title(mut v, s.name, if s.command.is_empty() { s.url.clone() } else { "started on this machine" })
-            if s.command.is_empty() && s.headers.is_empty() && (s.oauth || !st.ok) { post(mut v, "/sources/sign-in", "") { v => { hidden(mut v, "name", s.name); send(mut v, if s.oauth || st.ok { "Sign in again" } else { "Sign in" }, if st.ok { "" } else { "first" }) } } }
+            if s.command.is_empty() && s.headers.is_empty() && (s.oauth || s.signs || !st.ok) { post(mut v, "/sources/sign-in", "") { v => { hidden(mut v, "name", s.name); send(mut v, if s.oauth { "Sign in again" } else { "Sign in" }, if st.ok { "" } else { "first" }) } } }
         }
         note(mut v, why)
         if client { v.section(class: "panel") { v => post(mut v, "/sources/sign-in", "fields") { v =>
@@ -265,7 +265,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
     }
 }
 
-fn host_of(url: str) -> str { let h = url[(url.find("://") ?? 0) + 3..].clone(); h[..h.find("/") ?? h.len()].clone() }
+fn host_of(url: str) -> str { let (origin, _) = cut(url); origin[(origin.find("://") ?? 0) + 3..].clone() }
 
 /// `token`: where the code they bring back is changed for a token, which the user must know when it is elsewhere.
 pub fn leave_page(name: str, url: str, token: str) -> str {

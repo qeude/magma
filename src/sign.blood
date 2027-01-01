@@ -18,8 +18,18 @@ fn cut(url: str) -> (str, str) {
     (url[..end].clone(), rest[..rest.find("?") ?? rest.len()].clone())
 }
 
+/// Whether an address names its host plainly: nobody is misled about where it goes, and each program reads it the same way.
+fn proper(url: str) -> bool {
+    let (origin, _) = cut(url)
+    let host = origin[(origin.find("://") ?? 0) + 3..].clone()
+    for c in std.bytes.of_str(host) { if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == ':' || c == '-' || c == '_' || c == '[' || c == ']') { return false } }
+    !host.is_empty() && !odd(url) && !url.contains(" ")
+}
+/// An address of this very machine.
+fn local(url: str) -> bool { (url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")) && proper(url) }
+
 /// A sign-in goes over HTTPS only, except for a source on this very machine.
-fn safe(url: str, near: bool) -> bool { url.starts_with("https://") || near && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")) }
+fn safe(url: str, near: bool) -> bool { url.starts_with("https://") && proper(url) || near && local(url) }
 
 /// Asks these addresses at once; "" asks nothing. `verb`: what is before GET, see fetch.c.
 fn look(door: str, verb: str, urls: Vec<str>) -> Vec<std.json.Value> needs { Out } {
@@ -52,11 +62,11 @@ fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs
         let v = member(std.json.Value.parse(std.sys.Fs.read_text("$dir/rest/${s.name}.json") catch { _ => "" }) catch { _ => .Null }, "signin")
         let authorize = words(v, "authorize")
         let token = words(v, "token")
-        if !safe(authorize, s.url.starts_with("http://127.0.0.1:")) || !safe(token, s.url.starts_with("http://127.0.0.1:")) { return .Err(mute) }
+        if !safe(authorize, local(s.url)) || !safe(token, local(s.url)) { return .Err(mute) }
         return .Ok(Server2 { issuer: "", authorize, token, register: "", resource: "", scope: words(v, "scope"), auth: [], grants: [] })
     }
     let (origin, path) = cut(s.url)
-    let near = s.url.starts_with("http://127.0.0.1:") || s.url.starts_with("http://localhost:")
+    let near = local(s.url)
     let first = carry(door, [ping("!POST", s.url)])[0].clone()
     // A source of the user's own network may send to it. A public one may not.
     let verb = if first.status == 0 && first.body == "a private address" { "?" } else { "!" }

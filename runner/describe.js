@@ -31,18 +31,19 @@ function way(p, old) {
 }
 
 function google(d) {
-  const find = r => own(d.schemas)[r], tools = [];
+  const find = r => own(d.schemas)[r], tools = []; let skipped = 0;
   const walk = r => {
     for (const m of Object.values(own(r.methods))) {
-      const ps = Object.entries(own(m.parameters)), properties = {};
+      if (!VERBS.includes(String(m.httpMethod).toLowerCase())) { skipped++; continue; }
+      const ps = Object.entries(own(m.parameters)), properties = { __proto__: null };
       for (const [k, p] of ps) { const one = fit(find, { ...p, required: undefined }); properties[k] = p.repeated ? { type: 'array', items: one } : one; }
       if (m.request) properties.body = fit(find, m.request);
       tools.push({ name: m.id, description: short(m.description), inputSchema: { type: 'object', properties, required: [...ps.filter(([, p]) => p.required).map(([k]) => k), ...(m.request ? ['body'] : [])] },
-        ...(m.response ? { outputSchema: fit(find, m.response) } : {}), route: { method: m.httpMethod, path: m.path, query: ps.filter(([, p]) => p.location === 'query').map(([k]) => k), body: !!m.request } });
+        ...(m.response ? { outputSchema: fit(find, m.response) } : {}), route: { method: m.httpMethod.toUpperCase(), path: m.path, query: ps.filter(([, p]) => p.location === 'query').map(([k]) => k), body: !!m.request } });
     }
     for (const x of Object.values(own(r.resources))) walk(x);
   };
-  walk(d); return { url: d.rootUrl + d.servicePath, tools, skipped: 0 };
+  walk(d); return { url: d.rootUrl + d.servicePath, tools, skipped };
 }
 
 function open(d, from) {
@@ -61,7 +62,7 @@ function open(d, from) {
     for (const verb of VERBS) {
       const op = item[verb]; if (!op || typeof op !== 'object') continue;
       const all = new Map(); for (const p0 of [...list(item.parameters), ...list(op.parameters)]) { const p = real(p0); if (p.name) all.set(p.in + ' ' + p.name, p); }
-      const ps = [...all.values()], properties = {}, required = [], route = { method: verb.toUpperCase(), path, query: [], body: false };
+      const ps = [...all.values()], properties = { __proto__: null }, required = [], route = { method: verb.toUpperCase(), path, query: [], body: false };
       // What Magma cannot send: a form, a file, or an address of its own.
       let body, json = true;
       if (old) {

@@ -159,7 +159,9 @@ fn rest(s: Source, token: str, route: str, args: std.json.Value) -> Letter fails
     }
     let body = member(args, "body")
     if r.body { heads.push("Content-Type: ${if odd(r.kind) { "application/json" } else { r.kind }}") }
-    Letter { method: r.method, url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
+    // The method is a word of the line that fetch.c reads, where others mean something else.
+    let method = if ["GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OPTIONS"][..].to_vec().contains(r.method) { r.method.clone() } else { "GET" }
+    Letter { method, url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
 }
 
 pub fn escape(s: str) -> str {
