@@ -153,9 +153,6 @@ fn lines_of(s: str) -> Vec<str> {
 }
 fn source_of(b: Book, name: str) -> Option<Source> { for s in b.settings.sources { if s.name == name { return .Some(s.clone()) } }; .None }
 
-/// Whether an address leads to this machine or to a private network.
-fn inner(h: Hall, url: str) -> bool needs { Out } { let r = carry(h.door, [Letter { method: "!HEAD", url: url.clone(), heads: [], body: "" }])[0].clone(); r.status == 0 && r.body == "a private address" }
-
 /// Reads the description of an HTTP API: the address its calls go to, and what DIR/rest/NAME.json will hold. Or what is wrong.
 fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.sys.Process } {
     let got = carry(h.door, [Letter { method: "GET", url: url.clone(), heads: ["Accept: application/json, application/yaml;q=0.9, */*;q=0.5"], body: "" }])[0].clone()
@@ -178,7 +175,7 @@ fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.s
     let at = words(v, "url")
     if !proper(at) || !at.starts_with("https://") && !at.starts_with("http://") { return .Err("The description gives no address for its calls.") }
     // A description from the internet has no business in this network; one of this network may speak of it.
-    if inner(h, at) && !inner(h, url) { return .Err("The description sends its calls to ${host_of(at)}, a private address, and does not come from one itself.") }
+    if inner(h.door, at) && !inner(h.door, url) { return .Err("The description sends its calls to ${host_of(at)}, a private address, and does not come from one itself.") }
     .Ok((at, text))
 }
 
@@ -204,7 +201,8 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
     if r.path == "/login" && post { return enter(h, b, r.head, f) }
     if !inside { return Reply { status: if r.path == "/login" || r.path == "/" { "200 OK" } else { "401 Unauthorized" }, body: login_page(new, "") } }
     if post { return act(h, b, r.path, f, mut again) }
-    let name = r.path[std.num.min(r.path.len(), 9)..].clone()
+    // Cut only after what is known: elsewhere it could fall within a character.
+    let name = if r.path.starts_with("/sources/") || r.path.starts_with("/clients/") { r.path[9..].clone() } else { "" }
     match r.path {
         "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "Refresh: 60\r\n" }, body: waiting_page(b, w, last_notes(h.dir, 400), now) } },
         "/sources" => Reply { status: "200 OK", body: sources_page(b, now, "") },

@@ -53,6 +53,9 @@ fn list(v: std.json.Value, key: str) -> Vec<str> {
     out
 }
 
+/// Whether an address leads to this machine or to a private network.
+fn inner(door: str, url: str) -> bool needs { Out } { let r = carry(door, [Letter { method: "!HEAD", url: url.clone(), heads: [], body: "" }])[0].clone(); r.status == 0 && r.body == "a private address" }
+
 fn ping(method: str, url: str) -> Letter { Letter { method: method.clone(), url: url.clone(), heads: ["Content-Type: application/json", "Accept: application/json, text/event-stream"], body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}" } }
 
 fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs { Out } {
@@ -66,7 +69,7 @@ fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs
         let authorize = words(v, "authorize")
         let token = words(v, "token")
         if !safe(authorize, local(s.url)) || !safe(token, local(s.url)) { return .Err(mute) }
-        return .Ok(Server2 { issuer: "", authorize, token, register: "", resource: "", scope: words(v, "scope"), auth: [], grants: [] })
+        return .Ok(Server2 { issuer: "", authorize, token, register: "", resource: "", scope: words(v, "scope"), auth: [], grants: [], verb: if inner(door, s.url) { "?" } else { "!" } })
     }
     let (origin, path) = cut(s.url)
     let near = local(s.url)
@@ -101,6 +104,8 @@ fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs
 /// `home`: the address of the web page, with its last /. `client`, `secret`, `scope`: given by the user, or empty.
 pub fn begin_sign(door: str, dir: str, s: Source, home: str, client: str, secret: str, scope: str, now: i64) -> Gate needs { Out, std.sys.Random } {
     let w = match find_server(door, dir, s) { .Ok(x) => x, .Err(why) => return .Shut { why: why.clone() } }
+    // Nor is the user's browser sent into their own network by a source of the internet.
+    if w.verb == "!" && (inner(door, w.authorize) || inner(door, w.token)) { return .Shut { why: "${s.name} is on the internet, but its sign-in page is at a private address: nothing was sent." } }
     let redirect = "${home}api/oauth/callback"
     let id = client.clone()
     let pass = secret.clone()

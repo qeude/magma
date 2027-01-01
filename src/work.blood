@@ -41,7 +41,7 @@ fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, agreed: bool, m
     let (who, live) = book.with { b => {
         let w = began.clone()
         if b.settings.profiles.find_index({ p => p.key == began.key }) is .Some(i) { w = b.settings.profiles[i].clone() } else { w.allow = [] }
-        (w, b.settings.sources.map({ s => mark(s) }))
+        (w, b.settings.sources.map({ s => stamp(s) }))
     } }
     std.sync.Shared.release(move book)
     let far: Vec<Query> = []
@@ -59,7 +59,7 @@ fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, agreed: bool, m
             continue
         }
         let .Some(i) = c.find(who, q.path) else { out = "$out${fault(q.id, "no tool ${q.path}: use tools.search()")}"; continue }
-        if !live.contains(mark(c.sources[c.tools[i].source])) { out = "$out${refused(q.id, "not_allowed", "the source of this tool was removed or changed: run the code again")}"; continue }
+        if !live.contains(stamp(c.sources[c.tools[i].source])) { out = "$out${refused(q.id, "not_allowed", "the source of this tool was removed or changed: run the code again")}"; continue }
         match c.leave(who, i, q.args) {
             .Go => (),
             .Never { why } => { out = "$out${refused(q.id, "not_allowed", why)}"; notes.push(Note { at, client: who.name.clone(), what: q.path.clone(), how: "forbidden" }); continue },
@@ -92,6 +92,9 @@ fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, agreed: bool, m
 
 /// What the journal says of a failure: the status alone, since the source's own words may repeat what it was asked.
 fn in_short(name: str, status: u64) -> str { if status == 0 { "$name did not answer" } else if status == 200 { "$name answered with an error" } else { "$name answered HTTP $status" } }
+
+/// All that a source is, but for what signing in changes.
+fn stamp(s: Source) -> str { let x = s.clone(); x.oauth = false; x.signs = false; std.json.encode(x) }
 
 /// What a session belongs to: another address or key under the same name needs another one.
 fn mark(s: Source) -> str { "${s.name} ${s.url} ${std.text.join(s.headers, " ")} ${std.text.join(s.command, " ")}" }
