@@ -68,7 +68,7 @@ An agent that can read Magma's folder, or use the browser where you are signed i
 
 <img src="web/approvals.png" alt="Three calls that wait for approval, each with everything it would send">
 
-Written on the server, without JavaScript or anything from elsewhere. It shows the calls that wait, the sources with their state, the clients with their rights, and the journal. The password is kept as a PBKDF2 hash; five wrong ones in a row close the sign-in for a minute. To choose another, stop Magma, delete `DIR/admin.json` and start it again. A local server, which runs a command, can be added in `settings.json` only.
+Written on the server, without JavaScript or anything from elsewhere. It shows the calls that wait, the sources with their state, the clients with their rights, and the journal. The password is kept as a PBKDF2 hash; five wrong ones in a row close the sign-in for a minute to the client that sent them, and sixty close it to all. Behind a proxy, the client is the last address of `X-Forwarded-For`. A public source cannot send Magma to an address of your own network when you sign in to it. To choose another, stop Magma, delete `DIR/admin.json` and start it again. A local server, which runs a command, can be added in `settings.json` only.
 
 ### Pages
 
