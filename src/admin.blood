@@ -9,8 +9,10 @@ pub struct Pass { hash: str, until: i64 }
 /// DIR/admin.json. `hash`: PBKDF2-SHA-256 of the password, "" until one is chosen.
 @derive(std.Json)
 pub struct Lockbox { salt: str = "", hash: str = "", passes: Vec<Pass> = [] }
-/// `code`: what the first visitor must show, from DIR/setup-code. `trips`: the sign-ins that wait for the user to come back.
-pub struct Admin { box: Lockbox, code: str = "", tries: u64 = 0, shut: i64 = 0, trips: Map<str, Trip> }
+/// Wrong passwords in a row, each less than a minute after the last.
+pub struct Miss { n: u64, at: i64 }
+/// `code`: what the first visitor must show, from DIR/setup-code. `misses`: by client, and "" for all. `trips`: the sign-ins that wait for the user to come back.
+pub struct Admin { box: Lockbox, code: str = "", misses: Map<str, Miss>, trips: Map<str, Trip> }
 
 fn sha(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s))[..].to_vec()) }
 fn same(a: str, b: str) -> bool { std.crypto.ct_eq(std.bytes.of_str(a), std.bytes.of_str(b)) }
@@ -19,7 +21,7 @@ fn stretch(password: str, salt: str) -> str { std.enc.hex_str(std.crypto.pbkdf2_
 pub fn open_admin(dir: str) -> Admin needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad } {
     let file = "$dir/admin.json"
     let box = if std.sys.Fs.exists(file)? { std.json.decode<Lockbox>(std.sys.Fs.read_text(file)?)? } else { Lockbox {} }
-    let a = Admin { box, trips: Map.new() }
+    let a = Admin { box, misses: Map.new(), trips: Map.new() }
     if a.box.hash.is_empty() {
         let kept = "$dir/setup-code"
         if !std.sys.Fs.exists(kept)? { save_private(kept, "${std.enc.hex_str(std.sys.Random.bytes(8)?)}\n")? }
@@ -55,23 +57,40 @@ fn admit(h: Hall, mut a: Admin, b: Book) -> Reply needs { std.sys.Fs, std.sys.Cl
     let key = std.enc.hex_str(std.sys.Random.bytes(32) catch { _ => return bad("no random number could be had") })
     a.box.passes.retain({ p => p.until > now })
     a.box.passes.push(Pass { hash: sha(key), until: now + STAY })
-    a.tries = 0
     save_private("${h.dir}/admin.json", std.json.encode(a.box)) catch { _ => return bad("admin.json could not be written") }
     Reply { status: "303 See Other", heads: "Location: /\r\nSet-Cookie: magma=$key; Path=/; HttpOnly; SameSite=Lax; Max-Age=$STAY${if page_of(b).starts_with("https") { "; Secure" } else { "" }}\r\n" }
 }
 
-fn enter(h: Hall, b: Book, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+/// The client that a proxy in front of Magma names. Without one anybody can write what they want there, so all together have a limit too.
+fn caller(head: str) -> str { let all = header(head, "x-forwarded-for").split(","); let last = all[all.len() - 1].trim(); if last.is_empty() { "direct" } else { first(last, 64) } }
+fn barred(a: Admin, who: str, now: i64) -> bool {
+    [who.clone(), ""][..].to_vec().any({ k => if a.misses.lookup(k) is .Some(m) { now - m.at < 60 && m.n >= (if k.is_empty() { 60 } else { 5 }) } else { false } })
+}
+fn missed(mut a: Admin, who: str, now: i64) {
+    if a.misses.len() > 1000 { for k in a.misses.keys() { if a.misses.lookup(k) is .Some(m) { if now - m.at >= 60 { let _ = a.misses.remove(k) } } } }
+    for k in [who.clone(), ""][..].to_vec() {
+        let n: u64 = if a.misses.lookup(k) is .Some(m) { if now - m.at < 60 { m.n } else { 0 } } else { 0 }
+        if k.is_empty() || a.misses.len() <= 1000 { a.misses.insert(k.clone(), Miss { n: n + 1, at: now }) }
+    }
+}
+
+fn pardon(mut a: Admin, who: str) {
+    let _ = a.misses.remove(who)
+    if a.misses.lookup("") is .Some(m) { a.misses.insert("", Miss { n: if m.n > 0 { m.n - 1 } else { 0 }, at: m.at }) }
+}
+
+fn enter(h: Hall, b: Book, head: str, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let given = f.get("password") ?? ""
     let now = today()
+    let who = caller(head)
     // The stretching takes a while: done before the lock, which the other pages need.
-    let (salt, wait) = h.desk.with { mut a => (a.box.salt.clone(), a.shut > now) }
+    // Counted as wrong until it proves right, so that many at once count too.
+    let (salt, wait) = h.desk.with { mut a => { let shut = barred(a, who, now); if !shut { missed(mut a, who, now) }; (a.box.salt.clone(), shut) } }
     if wait { return Reply { status: "429 Too Many Requests", body: login_page(false, "Too many wrong tries. Wait a minute.") } }
     if !salt.is_empty() {
         let mine = stretch(given, salt)
         return h.desk.with { mut a =>
-            if !a.box.hash.is_empty() && same(a.box.hash, mine) { admit(h, mut a, b) } else {
-                a.tries += 1
-                if a.tries >= 5 { a.tries = 0; a.shut = now + 60 }
+            if !a.box.hash.is_empty() && same(a.box.hash, mine) { pardon(mut a, who); admit(h, mut a, b) } else {
                 Reply { status: "403 Forbidden", body: login_page(false, "Wrong password.") }
             }
         }
@@ -82,17 +101,26 @@ fn enter(h: Hall, b: Book, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clo
     let code = (f.get("code") ?? "").trim()
     h.desk.with { mut a =>
         if a.code.is_empty() || !same(a.code, code) {
-            a.tries += 1
-            if a.tries >= 5 { a.tries = 0; a.shut = now + 60 }
             Reply { status: "403 Forbidden", body: login_page(a.box.hash.is_empty(), "Wrong setup code.") }
         } else {
             a.box.salt = fresh.clone()
             a.box.hash = mine.clone()
             a.code = ""
+            pardon(mut a, who)
             std.sys.Fs.remove("${h.dir}/setup-code") ?? ()
             admit(h, mut a, b)
         }
     }
+}
+
+/// Declines the calls that wait for a source or from a client that is no more.
+fn prune(h: Hall) {
+    let book = h.book()
+    book.with { b => h.shelf.with { mut s => for id in s.held.keys() { if s.held.lookup(id) is .Some(x) { if x.said is .Waits {
+        let source = x.path[..x.path.find(".") ?? 0].clone()
+        if !b.settings.sources.any({ y => y.name == source }) || !b.settings.profiles.any({ p => p.key == x.who }) { let y = x.clone(); y.said = .No; s.held.insert(id.clone(), y) }
+    } } } } }
+    std.sync.Shared.release(move book)
 }
 
 /// Changes the settings as they are on the disk now, and opens the new book. What went wrong, "" when nothing did.
@@ -107,6 +135,7 @@ fn change(h: Hall, what: str, with: |mut Settings| -> str) -> str needs { std.sy
     }
     if why.is_empty() {
         if !h.reopen() { return "the new settings could not be read" }
+        prune(h)
         write_notes(h, [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }])
     }
     why
@@ -117,14 +146,41 @@ fn fine_name(s: str) -> bool {
     for c in std.bytes.of_str(s) { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false } }
     !(std.bytes.of_str(s)[0] >= '0' && std.bytes.of_str(s)[0] <= '9')
 }
-/// Whether a text holds a line end or another control character.
-fn odd(s: str) -> bool { for c in std.bytes.of_str(s) { if c < 32 || c == 127 { return true } }; false }
 fn lines_of(s: str) -> Vec<str> {
     let out: Vec<str> = []
     for l in s.lines() { let w = l.trim(); if !w.is_empty() && !out.contains(w) { out.push(w.clone()) } }
     out
 }
 fn source_of(b: Book, name: str) -> Option<Source> { for s in b.settings.sources { if s.name == name { return .Some(s.clone()) } }; .None }
+
+/// Whether an address leads to this machine or to a private network.
+fn inner(h: Hall, url: str) -> bool needs { Out } { let r = carry(h.door, [Letter { method: "!HEAD", url: url.clone(), heads: [], body: "" }])[0].clone(); r.status == 0 && r.body == "a private address" }
+
+/// Reads the description of an HTTP API: the address its calls go to, and what DIR/rest/NAME.json will hold. Or what is wrong.
+fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.sys.Process } {
+    let got = carry(h.door, [Letter { method: "GET", url: url.clone(), heads: ["Accept: application/json, application/yaml;q=0.9, */*;q=0.5"], body: "" }])[0].clone()
+    if got.status != 200 { return .Err(if got.status == 0 { "The description could not be fetched: ${got.body}" } else { "The description could not be fetched: HTTP ${got.status}" }) }
+    let cmd = std.sys.argv_command(["${h.bin}/magma-run", "describe"])
+    cmd.env = .Some([])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { _ => return .Err("the runner does not start") }
+    child.write_all(std.bytes.of_str("[${quote(got.body)},${quote(url)}]\n")) ?? ()
+    let rx = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + 40000000000
+    while rx.is_empty() || rx.view_of()[rx.len() - 1] != '\n' {
+        if rx.len() > 50331648 { break }
+        let now = std.sys.Clock.now()
+        if now >= end || (child.read_stdout_within(mut rx, end - now) catch { _ => 0 }) == 0 { break }
+    }
+    std.sys.IoChild.abort(move child)
+    let text = std.text.from_utf8_lossy(rx.view_of())
+    let v: std.json.Value = std.json.Value.parse(text) catch { _ => return .Err("the description is too big") }
+    if words(v, "t") != "done" { return .Err("The description was not read: ${words(v, "error")}.") }
+    let at = words(v, "url")
+    if !proper(at) || !at.starts_with("https://") && !at.starts_with("http://") { return .Err("The description gives no address for its calls.") }
+    // A description from the internet has no business in this network; one of this network may speak of it.
+    if inner(h, at) && !inner(h, url) { return .Err("The description sends its calls to ${host_of(at)}, a private address, and does not come from one itself.") }
+    .Ok((at, text))
+}
 
 /// The user's word on calls that wait.
 fn judge(h: Hall, ids: Vec<str>, yes: bool) -> u64 { h.shelf.with { mut s =>
@@ -136,7 +192,7 @@ fn judge(h: Hall, ids: Vec<str>, yes: bool) -> u64 { h.shelf.with { mut s =>
 // ---- what the page is asked ----
 
 /// The answer to a browser. `again`: whether the sources must be asked for their tools.
-pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out, std.sys.Random } {
+pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out, std.sys.Random, std.sys.Process } {
     if r.path == "/style.css" { return Reply { status: "200 OK", kind: "text/css", heads: "Cache-Control: max-age=300\r\n", body: STYLE.clone() } }
     if r.path == "/icon.svg" { return Reply { status: "200 OK", kind: "image/svg+xml", heads: "Cache-Control: max-age=86400\r\n", body: ICON.clone() } }
     let now = today()
@@ -145,7 +201,7 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
     if post && !ours(r) { return Reply { status: "403 Forbidden", body: sorry("This form was not sent from this page.") } }
     let (inside, new) = h.desk.with { mut a => (signed_in(a, r.head, now), a.box.hash.is_empty()) }
     let f = if post { web.Form.from_urlencoded(r.body) } else { web.Form.from_urlencoded(r.query) }
-    if r.path == "/login" && post { return enter(h, b, f) }
+    if r.path == "/login" && post { return enter(h, b, r.head, f) }
     if !inside { return Reply { status: if r.path == "/login" || r.path == "/" { "200 OK" } else { "401 Unauthorized" }, body: login_page(new, "") } }
     if post { return act(h, b, r.path, f, mut again) }
     let name = r.path[std.num.min(r.path.len(), 9)..].clone()
@@ -153,10 +209,19 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
         "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "Refresh: 60\r\n" }, body: waiting_page(b, w, last_notes(h.dir, 400), now) } },
         "/sources" => Reply { status: "200 OK", body: sources_page(b, now, "") },
         "/clients" => Reply { status: "200 OK", body: clients_page(b, "") },
+        "/pages" => Reply { status: "200 OK", body: leaves_page(leaves(h.dir), now) },
         "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, 300), now) },
         "/api/oauth/callback" => come_back(h, b, f, mut again),
         _ => {
             if r.path.starts_with("/sources/") { if source_of(b, name) is .Some(s) { return Reply { status: "200 OK", body: source_page(b, s, now, "", false) } } }
+            if r.path.starts_with("/pages/") { for l in leaves(h.dir) {
+                if r.path == "/pages/${l.id}" { return Reply { status: "200 OK", body: leaf_page(l, now) } }
+                if r.path == "/pages/${l.id}/raw" {
+                    // In its frame only: alone, it could pass for a page of Magma.
+                    if header(r.head, "sec-fetch-dest") != "iframe" { return go("/pages/${l.id}") }
+                    return Reply { status: "200 OK", policy: JAIL, heads: "X-DNS-Prefetch-Control: off\r\n", body: std.sys.Fs.read_text("${h.dir}/pages/${l.id}.html") catch { _ => "" } }
+                }
+            } }
             if r.path.starts_with("/clients/") { for p in b.settings.profiles { if p.name == name { return Reply { status: "200 OK", body: client_page(p, "", "") } } } }
             Reply { status: "404 Not Found", body: nothing_here() }
         },
@@ -171,9 +236,10 @@ fn come_back(h: Hall, b: Book, f: web.Form, mut again: bool) -> Reply needs { Ou
     let .Some(s) = source_of(b, trip.source) else { return bad("This source is gone.") }
     let said = f.get("error") ?? ""
     let from = f.get("iss") ?? ""
-    let why = if now - trip.at > 900 { "The sign-in took more than 15 minutes: start it again." }
+    let why = if trip.site != s.url { "The address of this source has changed: start the sign-in again." }
+        else if now - trip.at > 900 { "The sign-in took more than 15 minutes: start it again." }
         else if !said.is_empty() { "The sign-in was refused: ${f.get("error_description") ?? said}" }
-        else if !from.is_empty() && from != trip.issuer { "The answer comes from another sign-in server: nothing was kept." }
+        else if !from.is_empty() && !trip.issuer.is_empty() && from != trip.issuer { "The answer comes from another sign-in server: nothing was kept." }
         else { end_sign(h, trip, f.get("code") ?? "") }
     if !why.is_empty() { return Reply { status: "400 Bad Request", body: source_page(b, s, now, why, false) } }
     let name = trip.source.clone()
@@ -205,23 +271,33 @@ fn new_key(h: Hall, name: str, fresh: bool) -> Reply needs { std.sys.Fs, std.sys
     out
 }
 
-fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs { Out, std.sys.Random } {
+fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs { Out, std.sys.Random, std.sys.Process } {
     let name = (f.get("name") ?? "").trim()
     let now = today()
     match path {
         "/answer" => { let _ = judge(h, f.all("id"), f.get("say") == .Some("yes")); go("/") },
         "/logout" => { h.desk.with { mut a => { a.box.passes = []; save_private("${h.dir}/admin.json", std.json.encode(a.box)) ?? () } }; go("/login") },
+        "/pages/remove" => { h.desk.with { mut _a => drop_leaf(h.dir, f.get("id") ?? "") }; go("/pages") },
         "/sources/refresh" => { again = true; go("/sources") },
         "/sources/add" => {
             let url = (f.get("url") ?? "").trim()
             let head = (f.get("header") ?? "").trim()
             let value = (f.get("value") ?? "").trim()
+            let api = f.get("kind") == .Some("api")
+            let made = ""
+            let signs = false
             let why = if !fine_name(name) { "A name has small letters, digits and _ only, and starts with a letter." }
-                else if !url.starts_with("https://") && !url.starts_with("http://") || url.contains(" ") || odd(url) { "The address must start with https:// or http://." }
+                else if !url.starts_with("https://") && !url.starts_with("http://") || !proper(url) { "The address must start with https:// or http://, and name its host plainly." }
                 else if head.contains(":") || head.contains(" ") || odd(head) || odd(value) || head.is_empty() != value.is_empty() { "Give both the name of the header and its value, or neither." }
-                else { change(h, "sources/$name: added", { mut set =>
+                else { "" }
+            if why.is_empty() && api { match describe(h, url) { .Ok(x) => { let (at, text) = x; url = at.clone(); made = text.clone(); signs = !words(member(std.json.Value.parse(text) ?? .Null, "signin"), "token").is_empty() || at.starts_with("https://") && host_of(at).ends_with(".googleapis.com") }, .Err(x) => why = x.clone() } }
+            if why.is_empty() { why = change(h, "sources/$name: added", { mut set =>
                     if set.sources.any({ s => s.name == name }) { "There is already a source named $name." } else {
-                        set.sources.push(Source { name: name.clone(), connection: "main", url: url.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
+                        if api {
+                            let good = try { std.sys.Fs.make_dir_all("${h.dir}/rest")?; save_private("${h.dir}/rest/$name.json", made)?; true } catch { _ => false }
+                            if !good { return "the description could not be written" }
+                        }
+                        set.sources.push(Source { name: name.clone(), connection: "main", rest: api, signs: signs, url: url.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
                         ""
                     } }) }
             if !why.is_empty() { return Reply { status: "400 Bad Request", body: sources_page(b, now, why) } }
@@ -229,10 +305,14 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             go("/sources/$name")
         },
         "/sources/remove" => {
-            let why = change(h, "sources/$name: removed", { mut set => { set.sources.retain({ s => s.name != name }); "" } })
+            let why = change(h, "sources/$name: removed", { mut set =>
+                set.sources.retain({ s => s.name != name })
+                // Its token goes too: a source of the same name must not get it.
+                if fine_name(name) { for x in ["tokens/$name.json", "tokens/$name.lock", "rest/$name.json"][..].to_vec() { std.sys.Fs.remove("${h.dir}/$x") ?? () } }
+                ""
+            })
             if !why.is_empty() { return bad(why) }
-            // Its token goes too: a source of the same name must not get it.
-            if fine_name(name) { std.sys.Fs.remove("${h.dir}/tokens/$name.json") ?? (); std.sys.Fs.remove("${h.dir}/tokens/$name.lock") ?? () }
+            h.desk.with { mut a => for k in a.trips.keys() { if a.trips.lookup(k) is .Some(t) { if t.source == name { let _ = a.trips.remove(k) } } } }
             again = true
             go("/sources")
         },
@@ -244,7 +324,7 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
                         for k in a.trips.keys() { if a.trips.lookup(k) is .Some(t) { if now - t.at > 900 { let _ = a.trips.remove(k) } } }
                         a.trips.insert(state.clone(), trip.clone())
                     }
-                    Reply { status: "200 OK", body: leave_page(s.name, url) }
+                    Reply { status: "200 OK", body: leave_page(s.name, url, trip.url) }
                 },
                 .NeedsClient { why } => Reply { status: "200 OK", body: source_page(b, s, now, why, true) },
                 .Shut { why } => Reply { status: "400 Bad Request", body: source_page(b, s, now, why, false) },

@@ -7,6 +7,7 @@ pub struct Source {
     name: str,                 // the first part of a tool's path
     connection: str,           // the middle: whose connection, and its name
     url: str = "",
+    signs: bool = false,       // with `rest`: its description says where to sign in
     headers: Vec<str> = [],    // sent with each request, such as "X-Key: ..."
     command: Vec<str> = [],
     env: Vec<str> = [],        // NAME=value: all the local server gets

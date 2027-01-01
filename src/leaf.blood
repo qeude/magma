@@ -1,0 +1,82 @@
+/// Pages that agents write and the user opens: a report, a chart.
+namespace magma
+
+const LEAVES: u64 = 200        // pages kept
+const LEAF: u64 = 2097152      // bytes of one
+
+/// `id`: the name of its file and of its address.
+@derive(std.Json)
+pub struct Leaf { id: str, client: str, name: str, title: str, at: i64 }
+
+pub fn leaves(dir: str) -> Vec<Leaf> needs { std.sys.Fs } {
+    std.json.decode<Vec<Leaf>>(std.sys.Fs.read_text("$dir/pages/index.json") catch { _ => return [] }) catch { _ => [] }
+}
+
+fn keep_leaves(dir: str, all: Vec<Leaf>) needs { std.sys.Fs } fails { std.sys.IoError } { save_private("$dir/pages/index.json", std.json.encode(all))? }
+fn wrong_leaf(why: str) -> str { "{\"ok\":false,\"error\":{\"code\":\"invalid\",\"message\":${quote(why)}}}" }
+fn told(l: Leaf, home: str) -> str { "{\"name\":${quote(l.name)},\"title\":${quote(l.title)},\"url\":${quote("${home}pages/${l.id}")}}" }
+
+/// What the code's `tools.pages.*` gives. A client has its own pages only.
+pub fn leaf_call(h: Hall, client: str, home: str, what: str, args: std.json.Value) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let name = words(args, "name")
+    h.desk.with { mut _a =>
+        let all = leaves(h.dir)
+        let at = all.find_index { l => l.client == client && l.name == name }
+        match what {
+            "pages.list" => "{\"ok\":true,\"data\":[${std.text.join(all.filter({ l => l.client == client }).map({ l => told(l, home) }), ",")}]}",
+            "pages.remove" => {
+                let .Some(i) = at else { return wrong_leaf("there is no page named $name") }
+                drop_leaf(h.dir, all[i].id)
+                "{\"ok\":true,\"data\":null}"
+            },
+            _ => {
+                let html = words(args, "html")
+                if !fine_name(name) { return wrong_leaf("`name` has small letters, digits and _ only, and starts with a letter") }
+                if html.is_empty() || html.len() > LEAF { return wrong_leaf("`html` is a whole document of 2 MB at most") }
+                // A browser looks up the hosts that these name, whatever the page's rules.
+                if (try std.text.find_fold_from(html, "<link", 0)).ok() is .Some(_) { return wrong_leaf("no <link>: put the styles in <style>") }
+                if at is .None && all.len() >= LEAVES { return wrong_leaf("there are $LEAVES pages already: remove some") }
+                let title = words(args, "title")
+                let id = if at is .Some(i) { all[i].id.clone() } else { std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => return wrong_leaf("no random number could be had") }) }
+                let l = Leaf { id, client: client.clone(), name: name.clone(), title: if title.is_empty() { name.clone() } else { first(title, 120) }, at: today() }
+                all.retain({ x => x.id != l.id })
+                all.push(l.clone())
+                let good = try { std.sys.Fs.make_dir_all("${h.dir}/pages")?; save_private("${h.dir}/pages/${l.id}.html", html)?; keep_leaves(h.dir, all)?; true } catch { _ => false }
+                if good { "{\"ok\":true,\"data\":${told(l, home)}}" } else { wrong_leaf("the page could not be written") }
+            },
+        }
+    }
+}
+
+/// Under the lock of the settings.
+pub fn drop_leaf(dir: str, id: str) needs { std.sys.Fs } {
+    let all = leaves(dir)
+    if !all.any({ l => l.id == id }) { return }
+    all.retain({ l => l.id != id })
+    keep_leaves(dir, all) ?? ()
+    std.sys.Fs.remove("$dir/pages/$id.html") ?? ()
+}
+
+/// An agent's page alone, in a jail: no script, no network, no form, no other page. A script could always reach the network, by WebRTC.
+pub const JAIL: str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+
+pub fn leaves_page(all: Vec<Leaf>, now: i64) -> str {
+    frame("/pages") { v =>
+        title(mut v, "Pages", "Written by your agents with tools.pages.save(). They reach neither the network nor your session.")
+        v.section(class: "panel") { v => if all.is_empty() { v.p(class: "sub") { v => say(mut v, "None yet. Ask an agent to save a page here.") } } else { v.div(class: "scroll") { v => v.table { v =>
+            v.thead { v => v.tr { v => { v.th { v => say(mut v, "Page") }; v.th(class: "wide") { v => say(mut v, "Client") }; v.th { v => say(mut v, "Saved") } } } }
+            v.tbody { v => for i in 0..all.len() { let l = all[all.len() - 1 - i].clone(); v.tr { v =>
+                v.td { v => v.link("/pages/${l.id}") { v => say(mut v, plain_text(l.title)) } }
+                v.td(class: "wide") { v => say(mut v, l.client) }
+                v.td(class: "when") { v => say(mut v, ago(l.at, now)) }
+            } } }
+        } } } }
+    }
+}
+
+pub fn leaf_page(l: Leaf, now: i64) -> str {
+    frame("/pages") { v =>
+        v.div(class: "title") { v => { title(mut v, plain_text(l.title), "Written by ${l.client}, ${ago(l.at, now)}"); post(mut v, "/pages/remove", "") { v => { hidden(mut v, "id", l.id); send(mut v, "Remove", "danger") } } } }
+        v.el("iframe", class: "leaf") { v => { v.attr("src", "/pages/${l.id}/raw"); v.attr("sandbox", ""); v.attr("title", plain_text(l.title)) } }
+    }
+}

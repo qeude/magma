@@ -14,7 +14,7 @@ At rest the whole takes about 4 MB of memory with 1000 tools. What needs more st
 
 - MCP servers over HTTP, with a key, or by signing in from Magma's web page (OAuth). Magma renews the token.
 - Local MCP servers, started when needed, which see only the environment you give them.
-- Google APIs, from their public description (`tools/google.mjs`), and other HTTP APIs described the same way.
+- HTTP APIs, from their OpenAPI 3, Swagger 2 or Google description: each operation becomes a tool, and anything but reading waits for your approval. Give its address on the web page. Operations that take a form or a file are left out. A YAML description of several megabytes takes too long to read: give its JSON form.
 
 ## Use
 
@@ -68,7 +68,11 @@ An agent that can read Magma's folder, or use the browser where you are signed i
 
 <img src="web/approvals.png" alt="Three calls that wait for approval, each with everything it would send">
 
-Written on the server, without JavaScript or anything from elsewhere. It shows the calls that wait, the sources with their state, the clients with their rights, and the journal. The password is kept as a PBKDF2 hash; five wrong ones in a row close the sign-in for a minute. To choose another, stop Magma, delete `DIR/admin.json` and start it again. A local server, which runs a command, can be added in `settings.json` only.
+Written on the server, without JavaScript or anything from elsewhere. It shows the calls that wait, the sources with their state, the clients with their rights, and the journal. The password is kept as a PBKDF2 hash; five wrong ones in a row close the sign-in for a minute to the client that sent them, and sixty close it to all. Behind a proxy, the client is the last address of `X-Forwarded-For`. A public source cannot send Magma to an address of your own network when you sign in to it. To choose another, stop Magma, delete `DIR/admin.json` and start it again. A local server, which runs a command, can be added in `settings.json` only.
+
+### Pages
+
+An agent can keep an HTML page for you, such as a report or a chart, with `tools.pages.save({ name, title, html })`. You open it on the web page. It is shown in a frame without scripts, network or forms, and has no access to your session.
 
 ### Journal
 
@@ -83,10 +87,6 @@ Written on the server, without JavaScript or anything from elsewhere. It shows t
 
 Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. A source may forget to mark a tool as destructive: keep `allow` short.
 
-## Not there yet
-
-OpenAPI documents.
-
 ## Licence
 
-[MIT](LICENSE). The build includes [QuickJS](https://bellard.org/quickjs/) and [sucrase](https://github.com/alangpierce/sucrase), both MIT too.
+[MIT](LICENSE). The build includes [QuickJS](https://bellard.org/quickjs/) and [sucrase](https://github.com/alangpierce/sucrase), both MIT too, and [yaml](https://github.com/eemeli/yaml), ISC.
