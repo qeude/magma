@@ -16,7 +16,7 @@ RUN sh runner/build.sh && BLOOD_CPU=generic blood build -o build/magma
 
 # Side by side: what an agent can and cannot do, and what nobody honest would send.
 FROM build AS check
-RUN python3 tests/check.py && touch /passed
+RUN python3 tests/check.py && python3 tests/sources.py && touch /passed
 FROM build AS hostile
 ARG SECONDS=30 SEED=1
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libclang-rt-19-dev >/dev/null && SANITIZE=1 sh runner/build.sh && python3 tests/hostile.py "$SECONDS" "$SEED" && touch /passed

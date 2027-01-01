@@ -21,15 +21,16 @@ build/magma serve data build
 | Command | What it checks |
 |---|---|
 | `python3 tests/check.py` | what an agent can and cannot do, on pretend sources |
+| `python3 tests/sources.py` | what a source that lies, hangs or changes can and cannot do, and where it may lead Magma. Needs openssl and clang |
 | `python3 tests/hostile.py 30` | what no honest agent or source would send. After `SANITIZE=1 sh runner/build.sh` it also watches the memory |
-| `docker build --target test .` | both, as GitHub does |
+| `docker build --target test .` | all three, as GitHub does |
 | `docker build -t magma . && tests/image.sh magma` | the image, by the steps of the README |
 
 ## Where things are
 
 - `src/`: the server, in Blood.
 - `runner/`: `runner.c` runs one piece of code with QuickJS, `fetch.c` talks to the sources, and `wait.c` starts it at the first question. [How it works](docs/how-it-works.md) says how they fit together.
-- `tests/`: `check.py` has what an agent can and cannot do, on pretend sources, and `hostile.py` what nobody honest would send.
+- `tests/`: `check.py` has what an agent can and cannot do, on pretend sources, `sources.py` what a source can and cannot do, and `hostile.py` what nobody honest would send.
 - `deploy/`: the systemd service, and the start of the Docker image.
 - `docs/`: what people read to use it. A change to what they see goes there too.
 
