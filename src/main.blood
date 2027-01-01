@@ -1,9 +1,9 @@
 /// Magma: one MCP server in front of many. An agent gets one tool, `execute`, whose code finds and calls the tools of every source.
 ///
-///   magma serve DIR BIN     DIR holds settings.json, BIN the helpers magma-run, magma-wait and magma-fetch
+///   magma serve DIR BIN [ADDRESS]     DIR holds settings.json, BIN the helpers magma-run, magma-wait and magma-fetch
 ///
 /// SIGHUP makes it read the settings again and ask every source for its tools.
-/// One thread serves every connection; thirty-two run the agents' code, asleep most of the time. It listens on 127.0.0.1: `tailscale serve` puts HTTPS in front.
+/// One thread serves every connection; thirty-two run the agents' code, asleep most of the time. It listens on 127.0.0.1 unless ADDRESS says otherwise, as in a container: `tailscale serve` puts HTTPS in front.
 namespace magma
 
 const LISTENER: u64 = 9223372036854775808
@@ -302,7 +302,9 @@ pub fn main() -> u8 needs { std.os.Libc } {
                 0
             } catch { _ => 1 }
         }
-        if args.len() != 3 || args[0] != "serve" { std.sys.Stdio.eprintln("usage: magma serve DIR BIN"); return 2 }
+        if args.len() < 3 || args.len() > 4 || args[0] != "serve" { std.sys.Stdio.eprintln("usage: magma serve DIR BIN [ADDRESS]"); return 2 }
+        let open = if args.len() == 4 { args[3].clone() } else { "127.0.0.1" }
+        let address = std.sys.Ipv4Addr.parse(open) catch { _ => { std.sys.Stdio.eprintln("magma: $open is not an IPv4 address"); return 2 } }
         try {
             let dir = args[1].clone()
             let door = "$dir/fetch.sock"
@@ -322,7 +324,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             }
             std.sys.Stdio.eprintln("magma: ${book.catalog.tools.len()} tools known from ${book.settings.sources.len()} sources. Its page: ${page_of(book)}")
             if !admin.code.is_empty() { std.sys.Stdio.eprintln("magma: to set the page up, its code is ${admin.code}") }
-            let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), port.to_u16()), std.sys.ListenOptions {})?
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(address, port.to_u16()), std.sys.ListenOptions {})?
             std.sys.Net.set_nonblocking(listener, true) ?? ()
             let raw = std.os.into_raw(move listener)
             let poll = std.sys.Poll.open()?

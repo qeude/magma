@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A question
+    url: https://github.com/qeude/magma/discussions
+    about: How to do something, or what you made with Magma.
+  - name: A security problem
+    url: https://github.com/qeude/magma/security/advisories/new
+    about: Tell it in private, please.

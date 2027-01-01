@@ -1,0 +1,29 @@
+name: Something does not work
+description: What you did, what you saw, what you expected.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release you took, or the commit
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Machine
+      placeholder: Raspberry Pi 5, Debian 12, Docker
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The lines around the problem. Remove keys, tokens, addresses and names first.
+      render: text

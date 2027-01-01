@@ -1,0 +1,131 @@
+# Publishes a version, when somebody asks: Actions, release, Run workflow. Or: gh workflow run release -f bump=minor
+# It builds the commit at the tip of main, whose checks must have passed.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: What changed since the last version
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ok" --jq '[.check_runs[].conclusion] | first // "missing"')
+          if [ "$state" != success ]; then echo "::error::The checks of this commit: $state"; exit 1; fi
+          last=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases -L 1 --json tagName --jq '.[0].tagName // "v0.0.0"')
+          IFS=. read -r a b c <<< "${last#v}"
+          case $BUMP in major) a=$((a + 1)) b=0 c=0;; minor) b=$((b + 1)) c=0;; *) c=$((c + 1));; esac
+          echo "version=$a.$b.$c" >> "$GITHUB_OUTPUT"; echo "$last, then v$a.$b.$c" >> "$GITHUB_STEP_SUMMARY"
+  build:
+    needs: [plan]
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: amd64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The archive
+        run: |
+          D=out/magma-$VERSION-linux-$ARCH; mkdir -p "$D"
+          docker build --target files -o "$D" .
+          cp -r README.md CONTRIBUTING.md SECURITY.md docs deploy "$D/"
+          tar --owner=0 --group=0 -C out -czf "magma-$VERSION-linux-$ARCH.tar.gz" "magma-$VERSION-linux-$ARCH"; rm -rf out
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          provenance: false
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: echo "$DIGEST" > "$ARCH.digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ matrix.arch }}
+          path: |
+            *.tar.gz
+            *.digest
+          retention-days: 1
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          merge-multiple: true
+      - run: sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: image
+        run: |
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE@$(cat amd64.digest)" "$IMAGE@$(cat arm64.digest)"
+          echo "digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
+      # Who built these files, from which commit: `gh attestation verify FILE -R qeude/magma` checks it.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: "*.tar.gz"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+      # gh keeps it a draft until every file is there: a published release does not change any more.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes --latest ./*.tar.gz SHA256SUMS
