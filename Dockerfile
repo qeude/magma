@@ -19,7 +19,7 @@ FROM build AS check
 RUN python3 tests/check.py && touch /passed
 FROM build AS hostile
 ARG SECONDS=30 SEED=1
-RUN apt-get install -y -qq --no-install-recommends libclang-rt-19-dev >/dev/null && SANITIZE=1 sh runner/build.sh && python3 tests/hostile.py "$SECONDS" "$SEED" && touch /passed
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libclang-rt-19-dev >/dev/null && SANITIZE=1 sh runner/build.sh && python3 tests/hostile.py "$SECONDS" "$SEED" && touch /passed
 FROM scratch AS test
 COPY --from=check /passed /check
 COPY --from=hostile /passed /hostile

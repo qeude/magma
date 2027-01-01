@@ -35,7 +35,7 @@ A local server is a program that Magma runs. It is added in `settings.json` only
 { "name": "files", "connection": "me", "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/data/files"], "env": ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"] }
 ```
 
-It sees only the environment you give it. The Docker image has Node. After a change, `docker kill -s HUP magma` makes Magma read its settings again.
+This one needs its folder first: `docker exec magma mkdir -p /data/files`. It sees only the environment you give it. The Docker image has Node. After a change, `docker kill -s HUP magma` makes Magma read its settings again.
 
 ## Update
 
@@ -50,5 +50,5 @@ Then run the first command of the README again. The settings are in the volume a
 Copy the folder of Magma: `settings.json`, `admin.json` and `tokens/` are what cannot be made again. They hold keys: keep the copy in a safe place.
 
 ```sh
-docker run --rm -v magma:/data:ro --entrypoint tar ghcr.io/qeude/magma -C /data -cz settings.json admin.json tokens > magma.tar.gz
+docker run --rm -v magma:/data:ro --entrypoint tar ghcr.io/qeude/magma -C /data -cz . > magma.tar.gz
 ```

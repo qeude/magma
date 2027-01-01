@@ -73,7 +73,6 @@ jobs:
         with:
           context: .
           provenance: false
-          build-args: VERSION=${{ needs.plan.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.plan.outputs.version }}
@@ -125,9 +124,8 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
-      # A draft until every file is there: a published release does not change any more.
+      # gh keeps it a draft until every file is there: a published release does not change any more.
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes --draft ./*.tar.gz SHA256SUMS
-          gh release edit "v$VERSION" -R "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes --latest ./*.tar.gz SHA256SUMS

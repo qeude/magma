@@ -57,11 +57,14 @@ class Source(BaseHTTPRequestHandler):
                 except OSError: pass
                 self.close_connection = True; return
             if k == 8: heads = [("Content-Encoding", r.choice(["gzip", "br", "deflate"]))]
+        short = not calm.is_set() and r.random() < .1
         try:
-            self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body) + (0 if calm.is_set() or r.random() > .1 else 50)))
+            self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body) + (50 if short else 0)))
             for h in heads: self.send_header(*h)
             self.end_headers(); self.wfile.write(body)
         except OSError: pass
+        # A promise of more that stays open would hold a call for two minutes, and in a long run every worker.
+        if short: self.close_connection = True
 
 LOCAL = r'''import json, os, random, sys
 r = random.Random(os.getpid())
