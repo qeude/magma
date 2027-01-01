@@ -19,8 +19,8 @@ pub struct Held { run: u64, who: str, client: str, path: str, args: str, since: 
 /// Where the next answer of a paused run goes: the request that asked for it.
 pub struct Target { fd: i32, serial: u64, id: str, at: u64 }
 /// A run that has a worker. `serial`: the connection that began it. `going`: it is not waiting for anybody. `paused`: it has waited once: its client can come back to it, by the id of a call.
-/// `over`: only its result is left. `gone`: nobody will ask for it any more.
-pub struct Going { who: str, serial: u64, going: bool = true, paused: bool = false, over: bool = false, gone: bool = false }
+/// `size`: the bytes of its code. `over`: only its result is left. `gone`: nobody will ask for it any more.
+pub struct Going { who: str, serial: u64, size: u64 = 0, going: bool = true, paused: bool = false, over: bool = false, gone: bool = false }
 /// What the user said of a call.
 pub struct Verdict { yes: bool, page: bool }
 pub struct Shelf { held: Map<str, Held>, back: Map<u64, Target>, pins: Map<str, u64>, runs: Map<u64, Going>, next: u64 = 1, order: u64 = 0 }
@@ -30,6 +30,9 @@ pub fn burden(args: str, v: std.json.Value) -> u64 { args.len() + LINE * lines_i
 
 /// How many runs of a client have a worker and do not wait.
 pub fn Shelf.busy(s: Shelf, who: str) -> u64 { let n: u64 = 0; for r in s.runs.keys() { if s.runs.get_view(r) is .Some(g) { if g.going && g.who == who { n += 1 } } }; n }
+
+/// The bytes of the code of a client's runs.
+pub fn Shelf.load(s: Shelf, who: str) -> u64 { let n: u64 = 0; for r in s.runs.keys() { if s.runs.get_view(r) is .Some(g) { if g.who == who { n += g.size } } }; n }
 
 fn Shelf.set(mut s: Shelf, run: u64, with: |mut Going| -> ()) { if s.runs.lookup(run) is .Some(x) { let g = x.clone(); with(mut g); s.runs.insert(run, g) } }
 
@@ -46,10 +49,11 @@ pub fn Shelf.keep(mut s: Shelf, run: u64, ids: Vec<str>, all: Vec<Held>) -> str 
     let kept = if s.runs.get_view(run) is .Some(g) { g.paused } else { false }
     if !kept {
         let (theirs, every): (u64, u64) = (0, 0)
-        let old: u64 = 0
-        for r in s.runs.keys() { if s.runs.get_view(r) is .Some(g) { if g.paused && !g.gone { every += 1; if g.who == who { theirs += 1; if g.over && (old == 0 || r < old) { old = r } } } } }
+        let (old, any): (u64, u64) = (0, 0)
+        for r in s.runs.keys() { if s.runs.get_view(r) is .Some(g) { if g.paused && !g.gone { every += 1; if g.over && (any == 0 || r < any) { any = r }; if g.who == who { theirs += 1; if g.over && (old == 0 || r < old) { old = r } } } } }
         if theirs >= THEIRS || every >= PAUSED {
-            // A result that nobody came back for gives its place.
+            // A result that nobody came back for gives its place: one of this client, or of anybody when it is the places of all that are taken.
+            if old == 0 && theirs < THEIRS { old = any }
             if old == 0 { return many }
             s.set(old, { mut g => g.gone = true })
         }

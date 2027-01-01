@@ -12,7 +12,9 @@ const BELL: u64 = 9223372036854775810
 const MAX_CONNS: u64 = 128
 const AT_WORK: u64 = 96    // connections that wait for a run: the others are for the web page and for short questions
 const THEIR_WORK: u64 = 48 // the same, for one client
-const LUGGAGE: u64 = 67108864   // bytes that one client may have here in requests and answers on their way
+const LUGGAGE: u64 = 67108864   // bytes that one client may have here in requests, code and answers on their way: after that, no new work
+const BACK: u64 = 65536    // bytes of answers that a connection has not read, or of requests behind the one at work: after that, it is left alone until it reads
+const BUSY: str = "too much is on its way for this client: read the answers, or try again when some runs have ended"
 const WORKERS: u64 = 32
 const CLERKS: u64 = 4      // for the web page, so that runs that wait never hold it back
 const OFTEN: u64 = 21600   // seconds between two looks at every source
@@ -21,8 +23,8 @@ const RESUME: str = "{\"name\":\"resume\",\"description\":\"Goes on with a run t
 
 bundle Sys = { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Fs, std.os.Libc }
 
-/// `since`: when its request began to come, or when it was last at rest. `who`: the hash of the key it has shown, "" for none. `busy`: its request is with a worker; `runs`: it waits for a run. `bare`: it asked for the head only.
-struct Conn { serial: u64, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, seen: u64, since: u64, who: str = "", busy: bool = false, runs: bool = false, bare: bool = false, close: bool = false }
+/// `since`: when its request began to come, or when it was last at rest. `who`: the hash of the key it has shown, "" for none. `busy`: its request is with a worker; `runs`: it waits for a run. `bare`: it asked for the head only. `skip`: bytes still to come of a request that is refused.
+struct Conn { serial: u64, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, seen: u64, since: u64, who: str = "", busy: bool = false, runs: bool = false, bare: bool = false, close: bool = false, skip: u64 = 0 }
 /// `queue`: the runs that have no worker yet.
 struct Server { conns: Map<i32, Conn>, queue: Vec<Job> = [], next: u64 = 1, gathering: bool = false, again: bool = false, gather_at: u64 = 0, tries: u64 = 0, missing: str = "" }
 
@@ -44,7 +46,8 @@ fn drop(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32) needs { Sys }
     raw_close(fd)
 }
 
-fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Net, std.sys.Poll, std.os.Libc } {
+/// Sends what it can, and says what to wait for next. False: the connection is over.
+fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc } {
     let at: u64 = 0
     let open = true
     while at < c.outbox.len() {
@@ -56,13 +59,17 @@ fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys
         at += sent.to_u64()
     }
     c.outbox.consume(at)
+    // Who reads is not idle, and may send the rest of a request only after.
+    if at > 0 { c.seen = seconds(); c.since = c.seen }
     if !open { return false }
     if c.outbox.len() == 0 {
-        if c.close { return false }
+        if c.close && !c.busy { return false }
         // An answer sent leaves nothing behind.
         c.outbox = std.bytes.Bytes.new()
         if c.inbox.len() == 0 { c.inbox = std.bytes.Bytes.new() }
     }
+    // Its next requests wait in its own hands.
+    if c.outbox.len() == 0 && c.busy && c.inbox.len() > BACK { std.sys.Poll.deregister(mut poll, fd) ?? (); return true }
     watch(mut poll, fd, fd.to_u64() + 1, if c.outbox.len() > 0 { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) })
 }
 
@@ -129,11 +136,12 @@ fn Server.pump(mut s: Server, h: Hall, jobs: std.sync.Channel<Job>) {
     h.shelf.with { mut x =>
         let i: u64 = 0
         while i < s.queue.len() && x.runs.len() + 1 < WORKERS {
-            if x.busy(s.queue[i].who.key) >= RUNS { i += 1; continue }
+            // Nor does one that does not read its answers get more of them.
+            if x.busy(s.queue[i].who.key) >= RUNS || s.luggage(x, s.queue[i].who.key) > LUGGAGE { i += 1; continue }
             let .Some(j) = s.queue.try_remove(i) else { return }
             x.next += 1
             j.run = x.next
-            x.runs.insert(j.run, Going { who: j.who.key.clone(), serial: j.serial })
+            x.runs.insert(j.run, Going { who: j.who.key.clone(), serial: j.serial, size: j.code.len() })
             let _ = jobs.try_send(j)
         }
     }
@@ -146,8 +154,8 @@ fn Server.at_work(s: Server, who: str) -> (u64, u64) {
     (all, mine)
 }
 
-/// The bytes of a client's other connections.
-fn Server.luggage(s: Server, who: str) -> u64 { let n: u64 = 0; for fd in s.conns.keys() { if s.conns.get_view(fd) is .Some(c) { if c.who == who { n += c.inbox.len() + c.outbox.len() } } }; n }
+/// The bytes of a client: its connections here, its code that waits, and that of its runs.
+fn Server.luggage(s: Server, x: Shelf, who: str) -> u64 { let n = x.load(who); for j in s.queue { if j.who.key == who { n += j.code.len() } }; for fd in s.conns.keys() { if s.conns.get_view(fd) is .Some(c) { if c.who == who { n += c.inbox.len() + c.outbox.len() } } }; n }
 
 /// Answers one request, or hands its code to a worker.
 fn take(h: Hall, mut s: Server, r: Request, fd: i32, mut c: Conn, front: std.sync.Channel<Job>) needs { std.sys.Clock } {
@@ -177,6 +185,7 @@ fn take_with(h: Hall, mut s: Server, b: Book, r: Request, fd: i32, mut c: Conn, 
         let tool = words(params, "name")
         let (all, mine) = s.at_work(c.who)
         if all >= AT_WORK || mine >= THEIR_WORK { return answer(mut c.outbox, "200 OK", "", wrong(id, -32000, "too many runs are waiting: try again when some have ended")) }
+        if h.shelf.with({ mut x => s.luggage(x, c.who) }) + r.body.len() + c.inbox.len() + c.outbox.len() > LUGGAGE { return answer(mut c.outbox, "200 OK", "", wrong(id, -32000, BUSY)) }
         if tool == "resume" {
             let given = member(member(params, "arguments"), "ids")
             let action = words(member(params, "arguments"), "action")
@@ -210,9 +219,9 @@ fn take_with(h: Hall, mut s: Server, b: Book, r: Request, fd: i32, mut c: Conn, 
     answer(mut c.outbox, "200 OK", "", if result.is_empty() { wrong(id, -32601, "no method $method") } else { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" })
 }
 
-/// Reads the requests received so far. While one is with a worker, the next waits.
+/// Handles the requests received so far. While one is with a worker, or too many answers are unread, the next waits.
 fn digest(h: Hall, mut s: Server, fd: i32, mut c: Conn, front: std.sync.Channel<Job>) needs { std.sys.Clock } {
-    while !c.busy && !c.close {
+    while !c.busy && !c.close && c.outbox.len() < BACK {
         match parse_request(c.inbox.view_of()) {
             .More => {
                 // A big request is for those who have a key.
@@ -239,6 +248,17 @@ fn digest(h: Hall, mut s: Server, fd: i32, mut c: Conn, front: std.sync.Channel<
     }
 }
 
+/// Handles what has come and sends the answers, until one of the two must wait. False: the connection is over.
+fn advance(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32, mut c: Conn, front: std.sync.Channel<Job>) -> bool needs { Sys } {
+    while true {
+        digest(h, mut s, fd, mut c, front)
+        let full = c.outbox.len() >= BACK
+        if !flush(mut poll, fd, mut c) { return false }
+        if !full || c.busy || c.outbox.len() >= BACK { return true }
+    }
+    true
+}
+
 fn on_ready(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32, readable: bool, front: std.sync.Channel<Job>) needs { Sys } {
     let .Some(c) = s.conns.remove(fd) else { return }
     let open = true
@@ -247,10 +267,20 @@ fn on_ready(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32, readable:
         let got: i64 = try { std.sys.Net.recv_upto(f, mut c.inbox, 65536)?.to_i64() } catch { e => if e.kind is .WouldBlock { -2 } else { -1 } }
         let _ = std.os.into_raw(move f)
         if got == 0 || got == -1 || c.inbox.len() > MAX_HEAD + MAX_BODY { open = false }
-        if open && got > 0 { c.seen = seconds(); if c.inbox.len() == got.to_u64() { c.since = c.seen }; digest(h, mut s, fd, mut c, front) }
-        if c.inbox.len() > 65536 && !c.who.is_empty() && c.inbox.len() + s.luggage(c.who) > LUGGAGE { open = false }
+        if open && got > 0 { c.seen = seconds(); if c.inbox.len() == got.to_u64() { c.since = c.seen } }
+        if c.skip > 0 {
+            let n = std.num.min(c.skip, c.inbox.len())
+            c.inbox.consume(n)
+            c.skip -= n
+            if c.skip == 0 { answer(mut c.outbox, "503 Service Unavailable", "", wrong("null", -32000, BUSY)) }
+        }
     }
-    let going = open && (c.busy || flush(mut poll, fd, mut c))
+    let going = open && advance(h, mut s, mut poll, fd, mut c, front)
+    // A big request that would be too much: the rest of it is not kept. Its client hears why once it has sent it all.
+    if going && !c.busy && !c.close && c.inbox.len() > BACK && !c.who.is_empty() && c.inbox.len() + c.outbox.len() + h.shelf.with({ mut x => s.luggage(x, c.who) }) > LUGGAGE {
+        c.skip = lacking(c.inbox.view_of())
+        if c.skip > 0 { c.inbox = std.bytes.Bytes.new() }
+    }
     s.conns.insert(fd, move c)
     if !going { drop(h, mut s, mut poll, fd) }
 }
@@ -317,9 +347,7 @@ fn run(h: Hall, mut s: Server, mut poll: std.sys.Poller, listener: i32, stop: st
                         c.runs = false
                         c.seen = seconds()
                         c.since = c.seen
-                        digest(h, mut s, d.fd, mut c, front)
-                        // An answer that its client does not read stays here: not too many of them.
-                        going = flush(mut poll, d.fd, mut c) && (c.outbox.is_empty() || c.who.is_empty() || c.outbox.len() + s.luggage(c.who) <= LUGGAGE)
+                        going = advance(h, mut s, mut poll, d.fd, mut c, front)
                     }
                     s.conns.insert(d.fd, move c)
                     if !going { drop(h, mut s, mut poll, d.fd) }
@@ -331,7 +359,7 @@ fn run(h: Hall, mut s: Server, mut poll: std.sys.Poller, listener: i32, stop: st
         s.pump(h, jobs)
         let now = seconds()
         if now >= s.gather_at && !s.gathering { s.gather(jobs, s.tries > 0) }
-        for fd in s.conns.keys() { if s.conns.lookup(fd) is .Some(c) { if !c.busy && (now - c.seen > 75 || c.inbox.len() > 0 && now - c.since > 60) { drop(h, mut s, mut poll, fd) } } }
+        for fd in s.conns.keys() { if s.conns.lookup(fd) is .Some(c) { if !c.busy && (now - c.seen > 75 || c.inbox.len() > 0 && c.outbox.len() == 0 && now - c.since > 60) { drop(h, mut s, mut poll, fd) } } }
     }
 }
 

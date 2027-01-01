@@ -63,6 +63,14 @@ pub fn parse_request(rx: [u8]) -> Parsed {
     .Got { request: Request { method: first[0].clone(), path: first[1][..mark].clone(), query: if mark < first[1].len() { first[1][mark + 1..].clone() } else { "" }, head, body: std.text.from_utf8_lossy(rx[end..end + size]) }, used: end + size }
 }
 
+/// How many bytes of the first request of `rx` are still to come, once its head is here and `parse_request` has found it right.
+pub fn lacking(rx: [u8]) -> u64 {
+    let head = std.text.from_utf8_lossy(rx[..std.num.min(rx.len(), MAX_HEAD)])
+    let end = (head.find("\r\n\r\n") ?? return 0) + 4
+    let size = std.num.parse_u64(header(head[..end].clone(), "content-length")) ?? 0
+    if end + size > rx.len() { end + size - rx.len() } else { 0 }
+}
+
 /// Leaves only the head of the answer that begins at `from`: what HEAD asks for.
 pub fn behead(mut out: std.bytes.Bytes, from: u64) {
     for i in from + 3..out.len() { if out.byte(i) == '\n' && out.byte(i - 1) == '\r' && out.byte(i - 2) == '\n' { out.truncate(i + 1); return } }
