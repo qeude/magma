@@ -27,15 +27,25 @@ tailscale serve --bg 4790
 
 Then put that address in `url`, in `settings.json`, and restart Magma: sign-ins come back there.
 
-## Local MCP servers
+## Settings
 
-A local server is a program that Magma runs. It is added in `settings.json` only, and not on the page:
+Everything is in one folder: the volume `magma`, seen as `/data` in the container, or `~/magma/data` without Docker. Most of it is set on the web page. `settings.json` can also be written by hand:
 
-```json
-{ "name": "files", "connection": "me", "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/data/files"], "env": ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"] }
+| Field | |
+|---|---|
+| `port` | 4790 unless you change it |
+| `url` | the address by which your browser reaches Magma, when something stands in front of it |
+| `sources` | [Sources](sources.md) |
+| `profiles` | [the clients](clients.md) |
+
+It holds keys, and must be readable by its user only. With Docker, take it out, edit it, and put it back:
+
+```sh
+docker exec magma cat /data/settings.json > settings.json
+docker exec -i magma sh -c 'cat > /data/settings.json' < settings.json && docker kill -s HUP magma
 ```
 
-This one needs its folder first: `docker exec magma mkdir -p /data/files`. It sees only the environment you give it. The Docker image has Node. After a change, `docker kill -s HUP magma` makes Magma read its settings again.
+Then remove your copy.
 
 ## Update
 
@@ -47,7 +57,7 @@ Then run the first command of the README again. The settings are in the volume a
 
 ## Back up
 
-Copy the folder of Magma: `settings.json`, `admin.json` and `tokens/` are what cannot be made again. They hold keys: keep the copy in a safe place.
+Copy the folder of Magma: `settings.json`, `admin.json`, `tokens/`, `rest/` and `pages/` are what cannot be made again. They hold keys: keep the copy in a safe place.
 
 ```sh
 docker run --rm -v magma:/data:ro --entrypoint tar ghcr.io/qeude/magma -C /data -cz . > magma.tar.gz

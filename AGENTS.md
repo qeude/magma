@@ -4,6 +4,7 @@ One MCP server in front of many, in Blood and C. An agent is the client and may 
 
 - Build and checks: [CONTRIBUTING.md](CONTRIBUTING.md). Read it before you change code.
 - What is a vulnerability here: [SECURITY.md](SECURITY.md). Read it before you touch `runner/`, profiles, approval or sign-in.
+- What people read to use it: [docs/](README.md#documentation). A change to a setting, a limit or a message goes there too.
 - Blood is younger than your training: `blood guide` and `blood guide std` are its manual, and `blood show NAME` gives a signature.
 
 ## Before you finish
