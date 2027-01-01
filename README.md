@@ -2,6 +2,8 @@
 
 # Magma
 
+[![check](https://github.com/qeude/magma/actions/workflows/check.yml/badge.svg)](https://github.com/qeude/magma/actions/workflows/check.yml)
+
 A small gateway between AI agents and their tools, written in [Blood](https://blood-lang.org).
 
 An agent connects to Magma as one MCP server and gets `execute`. It sends a few lines of TypeScript, which find and call the tools of every source behind it. The agent's context holds two small tools instead of hundreds, and the keys of the sources never reach the agent.
@@ -16,17 +18,33 @@ At rest the whole takes about 4 MB of memory with 1000 tools. What needs more st
 - Local MCP servers, started when needed, which see only the environment you give them.
 - HTTP APIs, from their OpenAPI 3, Swagger 2 or Google description: each operation becomes a tool, and anything but reading waits for your approval. Give its address on the web page. Operations that take a form or a file are left out. A YAML description of several megabytes takes too long to read: give its JSON form.
 
-## Use
+## Start
 
-Build on Linux, with Blood 0.0.30, clang, libquickjs, libcurl, python3 and bun:
+With Docker, on a PC or an ARM machine (64 bits):
 
 ```sh
-sh runner/build.sh
-BLOOD_CPU=generic blood build -o build/magma
-build/magma serve DIR build
+docker run -d --name magma --restart unless-stopped -p 127.0.0.1:4790:4790 -v magma:/data ghcr.io/qeude/magma
+docker logs magma
 ```
 
-Then open `http://127.0.0.1:4790/`. The first visit asks for the code that Magma wrote in `DIR/setup-code` and in its log, and for the password you choose. Sources and clients can be added there.
+The log gives a setup code. Open `http://127.0.0.1:4790/`, give the code and choose a password. Then, on the page:
+
+1. Add a source, such as `https://docs.mcp.cloudflare.com/mcp`, which needs no key.
+2. Add a client. Its key is shown once.
+
+Give both to your agent. For Claude Code:
+
+```sh
+claude mcp add --transport http magma http://127.0.0.1:4790/mcp --header "Authorization: Bearer KEY"
+```
+
+Any other agent that speaks MCP over HTTP takes the same address and the same header. Ask it: "With magma, search the Cloudflare docs for the limits of Workers."
+
+Inside the container, `127.0.0.1` is the container itself: a source that runs on your machine is at `host.docker.internal` with `--add-host host.docker.internal:host-gateway`.
+
+[docs/install.md](docs/install.md) says how to run it without Docker, reach it from other machines, update it and back it up.
+
+## Settings
 
 Everything is kept in `DIR/settings.json`, which holds keys and must be readable by its user only. It can also be written by hand:
 
@@ -83,9 +101,13 @@ An agent can keep an HTML page for you, such as a report or a chart, with `tools
 - `src/`: the server. One thread for the connections, thirty-two for the runs, four for the web page; 24 runs at most wait for the user at once.
 - `runner/runner.c`: runs one piece of code with QuickJS in a process of its own, then exits. Before the code starts, seccomp leaves it only reading, writing and memory. It may use 128 MB and 20 seconds of computing.
 - `runner/fetch.c`: talks to the sources with libcurl, keeps the connections open and runs the local servers. `runner/wait.c` starts it at the first question.
-- `tests/check.py`: what an agent can and cannot do, on pretend sources.
+- `tests/check.py`: what an agent can and cannot do, on pretend sources. `tests/hostile.py`: what nobody honest would send.
 
-Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. A source may forget to mark a tool as destructive: keep `allow` short.
+Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. A source may forget to mark a tool as destructive: keep `allow` short. [SECURITY.md](SECURITY.md) says what it protects and how to report a problem.
+
+## Take part
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build and check it. Questions go to the [discussions](https://github.com/qeude/magma/discussions).
 
 ## Licence
 

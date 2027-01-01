@@ -11,6 +11,8 @@ qjsc -s -s -c -N describe -o $B/describe.h $B/describe.js
 if [ -n "${QUICKJS:-}" ]; then Q=$QUICKJS/quickjs; I=-I$QUICKJS; else Q=$(echo /usr/lib/*/quickjs); I=; fi
 F="-O2 -Wall -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now -D_GNU_SOURCE"
 clang $F $I -I$B runner.c -o ../build/magma-run $Q/libquickjs.a -lm
+# SANITIZE=1: what reads the answers of the sources stops at the first wrong access to memory. For tests/hostile.py, never for use.
+[ -z "${SANITIZE:-}" ] || F="$F -g -U_FORTIFY_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=all"
 clang $F fetch.c -o ../build/magma-fetch -lcurl
 clang $F wait.c -o ../build/magma-wait
-strip ../build/magma-run ../build/magma-fetch ../build/magma-wait
+[ -n "${SANITIZE:-}" ] || strip ../build/magma-run ../build/magma-fetch ../build/magma-wait

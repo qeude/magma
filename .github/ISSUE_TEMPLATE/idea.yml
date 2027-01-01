@@ -1,0 +1,11 @@
+name: An idea
+description: Something Magma could do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: The need
+      description: What you want to do and cannot, rather than how to build it.
+    validations:
+      required: true
