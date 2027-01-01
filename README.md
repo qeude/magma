@@ -18,7 +18,7 @@ At rest the whole takes about 4 MB of memory with 1000 tools. What needs more st
 
 ## Use
 
-Build on Linux, with Blood 0.0.25, clang, libquickjs, libcurl, and bun:
+Build on Linux, with Blood 0.0.30, clang, libquickjs, libcurl, and bun:
 
 ```sh
 sh runner/build.sh
@@ -38,7 +38,7 @@ build/magma serve DIR build
 }
 ```
 
-A client sends its key as `Authorization: Bearer KEY` to `http://127.0.0.1:4790/mcp`. A profile neither sees nor calls a tool outside its `allow`. A tool that its source marks as destructive, or that writes to an HTTP API, waits for the user's approval unless the profile also names it in `risky`. `ask` adds calls that must be approved though their source does not mark them, such as sending messages: `"mail.*"`, or `"calendar.*?attendees"` for the calls that give that argument. `deny`, written the same way, wins over everything and forbids. Tools are read from the sources when Magma starts. `deploy/magma.service` runs it with systemd.
+A client sends its key as `Authorization: Bearer KEY` to `http://127.0.0.1:4790/mcp`. A profile neither sees nor calls a tool outside its `allow`. A tool that its source marks as destructive, or that writes to an HTTP API, waits for the user's approval unless the profile also names it in `risky`. `ask` adds calls that must be approved though their source does not mark them, such as sending messages: `"mail.*"`, or `"calendar.*?attendees"` for the calls that give that argument. `deny`, written the same way, wins over everything and forbids. Magma asks the sources for their tools when it starts, every six hours, and when it receives SIGHUP, which also makes it read `settings.json` again. A source that does not answer keeps the tools it had, and is asked again within seconds, then less and less often. `http://127.0.0.1:4790/health` says how many sources are missing. `deploy/magma.service` runs it with systemd.
 
 In the sandbox:
 
@@ -50,13 +50,17 @@ return r.ok ? r.data : r.error;
 
 ### Approval
 
-A call that needs approval is not made. Magma keeps it as it was asked and gives the agent an id. The agent shows the call to the user, then calls the second tool, `resume`, with `accept` or `decline`. Magma makes exactly the call it kept, once, within an hour; a restart forgets those that wait.
+At a call that needs approval, the run stops. Magma keeps the call as it was asked and gives the agent an id. The agent shows the call to the user, then calls the second tool, `resume`, with `accept` or `decline`. Magma makes exactly the call it kept, once, and the code goes on from there. A call waits for an hour at most; a restart forgets those that wait.
 
 Magma cannot see the user: it relies on the agent to ask, and a misled agent could approve its own call. `resume` is marked as destructive, so a client that confirms such tools will ask too. Put what must never happen in `deny`.
 
+### Journal
+
+`DIR/journal.jsonl` has a line for each call: when, which client, which tool, whether it was done, failed, was forbidden, approved or declined. It does not hold the arguments nor the answers.
+
 ## How it works
 
-- `src/`: the server. One thread for the connections, four for the runs.
+- `src/`: the server. One thread for the connections, thirty-two for the runs; 24 runs at most wait for the user at once.
 - `runner/runner.c`: runs one piece of code with QuickJS in a process of its own, then exits. Before the code starts, seccomp leaves it only reading, writing and memory. It may use 128 MB and 20 seconds of computing.
 - `runner/fetch.c`: talks to the sources with libcurl, keeps the connections open and runs the local servers. `runner/wait.c` starts it at the first question.
 - `tests/check.py`: what an agent can and cannot do, on pretend sources.

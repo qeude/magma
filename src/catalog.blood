@@ -14,8 +14,9 @@ pub struct Source {
     oauth: bool = false,       // its token is in DIR/tokens/NAME.json
 }
 /// A client. `key`: the SHA-256 of what it shows, in hexadecimal. `allow`: paths of tools, where a final * stands for anything.
-/// `risky`: the same, for the tools that destroy or change something. They are refused unless they are here too.
-/// `deny`: the same, for what is refused whatever the rest says. `PATH?NAME` refuses only the calls that give the argument NAME.
+/// `risky`: the same, for the tools that destroy or change something. Unless they are here, they wait for approval.
+/// `ask`: the same, for the calls that wait for the user's approval, as risky ones do. `PATH?NAME` takes only the calls that give the argument NAME.
+/// `deny`: the same, for what is refused whatever the rest says.
 @derive(std.Json)
 pub struct Profile { name: str, key: str, allow: Vec<str>, risky: Vec<str> = [], ask: Vec<str> = [], deny: Vec<str> = [] }
 /// What becomes of a call.
@@ -26,7 +27,7 @@ pub struct Settings { port: u64, profiles: Vec<Profile>, sources: Vec<Source> }
 /// The schemas stay in a file, from `at`: `input` bytes, `output` bytes (0: none given), then `route` bytes for a REST tool.
 @derive(std.Json)
 pub struct Tool { name: str, about: str, source: u64, at: u64, input: u64, output: u64, route: u64, risky: bool }
-pub struct Catalog { dir: str, sources: Vec<Source>, tools: Vec<Tool> }
+pub struct Catalog { dir: str, bin: str, sources: Vec<Source>, tools: Vec<Tool> }
 
 pub fn Profile.may(p: Profile, path: str) -> bool { covers(p.allow, path) }
 fn covers(all: Vec<str>, path: str) -> bool {
@@ -57,10 +58,21 @@ pub fn Catalog.learn(mut c: Catalog, source: u64, all: std.json.Value, mut file:
     }
 }
 
+/// Takes a tool as it was in another catalog.
+pub fn Catalog.keep(mut c: Catalog, from: Catalog, t: Tool, source: u64, mut file: std.bytes.Bytes, mut base: u64) needs { std.sys.Fs } {
+    let u = t.clone()
+    u.source = source
+    u.at = base
+    c.tools.push(u)
+    let size = t.input + t.output + t.route
+    file.push_str(from.part(t.at, size))
+    base += size
+}
+
 fn Catalog.part(c: Catalog, from: u64, size: u64) -> str needs { std.sys.Fs } {
     if size == 0 { return "" }
     try {
-        let fd = std.sys.Fs.open("${c.dir}/catalog.bin", .Read)?
+        let fd = std.sys.Fs.open("${c.dir}/${c.bin}", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         std.text.from_utf8_lossy(std.sys.Fs.read_exact_at(fd, from, size)?)
     } catch { std.sys.IoError { .. } => "null" }
