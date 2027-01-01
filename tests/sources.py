@@ -76,7 +76,7 @@ subprocess.run(["clang", "-shared", "-fPIC", "-O1", root / "tests/net.c", "-o", 
 class Quiet(ThreadingHTTPServer):
     daemon_threads = True; request_queue_size = 64
     def handle_error(self, *a): pass
-near = Quiet(("127.0.0.1", SP), Source); safe = Quiet(("127.0.0.1", TP), Source); c = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH); c.load_cert_chain(d / "crt", d / "key"); safe.socket = c.wrap_socket(safe.socket, server_side=True)
+near = Quiet(("127.0.0.1", SP), Source); safe = Quiet(("127.0.0.1", TP), Source); c = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH); c.minimum_version = ssl.TLSVersion.TLSv1_2; c.load_cert_chain(d / "crt", d / "key"); safe.socket = c.wrap_socket(safe.socket, server_side=True)
 for s in (near, safe): threading.Thread(target=s.serve_forever, daemon=True).start()
 
 sha = lambda k: hashlib.sha256(k.encode()).hexdigest(); here = f"http://127.0.0.1:{SP}"; stale = {"access": "old", "expires": 5, "refresh": "r0", "client": "c", "secret": ""}
