@@ -10,6 +10,9 @@ const LISTENER: u64 = 9223372036854775808
 const STOP: u64 = 9223372036854775809
 const BELL: u64 = 9223372036854775810
 const MAX_CONNS: u64 = 128
+const AT_WORK: u64 = 96    // connections that wait for a run: the others are for the web page and for short questions
+const THEIR_WORK: u64 = 48 // the same, for one client
+const LUGGAGE: u64 = 67108864   // bytes that one client may have here in requests and answers on their way
 const WORKERS: u64 = 32
 const CLERKS: u64 = 4      // for the web page, so that runs that wait never hold it back
 const OFTEN: u64 = 21600   // seconds between two looks at every source
@@ -18,9 +21,10 @@ const RESUME: str = "{\"name\":\"resume\",\"description\":\"Goes on with a run t
 
 bundle Sys = { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Fs, std.os.Libc }
 
-/// `since`: when its request began to come, or when it was last at rest. `known`: it has shown a key.
-struct Conn { serial: u64, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, seen: u64, since: u64, known: bool = false, busy: bool = false, close: bool = false }
-struct Server { conns: Map<i32, Conn>, next: u64 = 1, gathering: bool = false, again: bool = false, gather_at: u64 = 0, tries: u64 = 0, missing: str = "" }
+/// `since`: when its request began to come, or when it was last at rest. `who`: the hash of the key it has shown, "" for none. `busy`: its request is with a worker; `runs`: it waits for a run. `bare`: it asked for the head only.
+struct Conn { serial: u64, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, seen: u64, since: u64, who: str = "", busy: bool = false, runs: bool = false, bare: bool = false, close: bool = false }
+/// `queue`: the runs that have no worker yet.
+struct Server { conns: Map<i32, Conn>, queue: Vec<Job> = [], next: u64 = 1, gathering: bool = false, again: bool = false, gather_at: u64 = 0, tries: u64 = 0, missing: str = "" }
 
 fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000000 }
 
@@ -35,7 +39,7 @@ fn watch(mut poll: std.sys.Poller, fd: i32, token: u64, interest: std.sys.Intere
 
 fn drop(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32) needs { Sys } {
     // A run that was to answer here waits for the next request instead.
-    if s.conns.remove(fd) is .Some(c) { h.shelf.with { mut x => x.leave(c.serial) } }
+    if s.conns.remove(fd) is .Some(c) { h.shelf.with { mut x => x.leave(c.serial) }; s.queue.retain({ j => j.serial != c.serial }) }
     std.sys.Poll.deregister(mut poll, fd) ?? ()
     raw_close(fd)
 }
@@ -119,23 +123,50 @@ fn resume(h: Hall, who: Profile, ids: Vec<str>, yes: bool, target: Target) -> Tu
     }
 }
 
+/// Gives the runs that wait to the workers. A client has RUNS of them at once, and its others wait: nobody takes all the workers. One is left for asking the sources.
+fn Server.pump(mut s: Server, h: Hall, jobs: std.sync.Channel<Job>) {
+    if s.queue.is_empty() { return }
+    h.shelf.with { mut x =>
+        let i: u64 = 0
+        while i < s.queue.len() && x.runs.len() + 1 < WORKERS {
+            if x.busy(s.queue[i].who.key) >= RUNS { i += 1; continue }
+            let .Some(j) = s.queue.try_remove(i) else { return }
+            x.next += 1
+            j.run = x.next
+            x.runs.insert(j.run, Going { who: j.who.key.clone(), serial: j.serial })
+            let _ = jobs.try_send(j)
+        }
+    }
+}
+
+/// How many connections wait for a run, and how many of this client's.
+fn Server.at_work(s: Server, who: str) -> (u64, u64) {
+    let (all, mine): (u64, u64) = (0, 0)
+    for fd in s.conns.keys() { if s.conns.get_view(fd) is .Some(c) { if c.busy && c.runs { all += 1; if c.who == who { mine += 1 } } } }
+    (all, mine)
+}
+
+/// The bytes of a client's other connections.
+fn Server.luggage(s: Server, who: str) -> u64 { let n: u64 = 0; for fd in s.conns.keys() { if s.conns.get_view(fd) is .Some(c) { if c.who == who { n += c.inbox.len() + c.outbox.len() } } }; n }
+
 /// Answers one request, or hands its code to a worker.
-fn take(h: Hall, r: Request, fd: i32, mut c: Conn, jobs: std.sync.Channel<Job>, front: std.sync.Channel<Job>) needs { std.sys.Clock } {
+fn take(h: Hall, mut s: Server, r: Request, fd: i32, mut c: Conn, front: std.sync.Channel<Job>) needs { std.sys.Clock } {
     let book = h.book()
-    book.with { b => take_with(h, b, r, fd, mut c, jobs, front) }
+    book.with { b => take_with(h, mut s, b, r, fd, mut c, front) }
     std.sync.Shared.release(move book)
 }
 
-fn take_with(h: Hall, b: Book, r: Request, fd: i32, mut c: Conn, jobs: std.sync.Channel<Job>, front: std.sync.Channel<Job>) needs { std.sys.Clock } {
+fn take_with(h: Hall, mut s: Server, b: Book, r: Request, fd: i32, mut c: Conn, front: std.sync.Channel<Job>) needs { std.sys.Clock } {
     if r.path == "/health" { return answer(mut c.outbox, "200 OK", "", health(b, today())) }
     if r.path != "/mcp" {
         if front.try_send(Job { task: .Page { request: r.clone() }, fd, serial: c.serial, who: Profile { name: "", key: "", allow: [] } }) is .Ok(_) { c.busy = true; return }
         return answer(mut c.outbox, "503 Service Unavailable", "", "{}")
     }
     let .Some(who) = knows(b, r.head) else { return answer(mut c.outbox, "401 Unauthorized", "WWW-Authenticate: Bearer\r\n", "{\"error\":\"unauthorized\"}") }
-    c.known = true
+    c.who = who.key.clone()
     // No stream and no session: each question gets its answer.
     if r.method != "POST" { return answer(mut c.outbox, "405 Method Not Allowed", "Allow: POST\r\n", "{}") }
+    if crowded(std.bytes.of_str(r.body), CROWD) { return answer(mut c.outbox, "400 Bad Request", "", wrong("null", -32600, "too many values")) }
     let v: std.json.Value = std.json.Value.parse(r.body) catch { _ => return answer(mut c.outbox, "400 Bad Request", "", wrong("null", -32700, "not JSON")) }
     let method = words(v, "method")
     let asked = member(v, "id")
@@ -144,6 +175,8 @@ fn take_with(h: Hall, b: Book, r: Request, fd: i32, mut c: Conn, jobs: std.sync.
     let params = member(v, "params")
     if method == "tools/call" {
         let tool = words(params, "name")
+        let (all, mine) = s.at_work(c.who)
+        if all >= AT_WORK || mine >= THEIR_WORK { return answer(mut c.outbox, "200 OK", "", wrong(id, -32000, "too many runs are waiting: try again when some have ended")) }
         if tool == "resume" {
             let given = member(member(params, "arguments"), "ids")
             let action = words(member(params, "arguments"), "action")
@@ -151,7 +184,7 @@ fn take_with(h: Hall, b: Book, r: Request, fd: i32, mut c: Conn, jobs: std.sync.
             for i in 0..std.num.min(given.len(), 51) { let w = (given.at(i) ?? .Null).as_str() ?? ""; if !w.is_empty() && !ids.contains(w) { ids.push(w.clone()) } }
             if ids.is_empty() || ids.len() > 50 || action != "accept" && action != "decline" { return answer(mut c.outbox, "200 OK", "", wrong(id, -32602, "give 1 to 50 ids, and accept or decline")) }
             match resume(h, who, ids, action == "accept", Target { fd, serial: c.serial, id: id.clone(), at: std.sys.Clock.now() }) {
-                .Goes => { c.busy = true; return },
+                .Goes => { c.busy = true; c.runs = true; return },
                 .Wrong { why } => return answer(mut c.outbox, "200 OK", "", wrong(id, -32602, why)),
                 .Left { calls } => return answer(mut c.outbox, "200 OK", "", "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${pause_note(calls, if who.approval == "page" { by_page(page_of(b)) } else { "These calls of the same run still wait for the user's answer." })}}"),
             }
@@ -159,8 +192,10 @@ fn take_with(h: Hall, b: Book, r: Request, fd: i32, mut c: Conn, jobs: std.sync.
         if tool != "execute" { return answer(mut c.outbox, "200 OK", "", wrong(id, -32602, "the tools are execute and resume")) }
         let code = words(member(params, "arguments"), "code")
         if code.is_empty() { return answer(mut c.outbox, "200 OK", "", wrong(id, -32602, "code is missing")) }
-        if jobs.try_send(Job { task: .Run, fd, serial: c.serial, id: id.clone(), code, who: who.clone() }) is .Ok(_) { c.busy = true; return }
-        return answer(mut c.outbox, "200 OK", "", wrong(id, -32000, "too many runs are waiting"))
+        s.queue.push(Job { task: .Run, fd, serial: c.serial, id: id.clone(), code, who: who.clone() })
+        c.busy = true
+        c.runs = true
+        return
     }
     let result = match method {
         "initialize" => {
@@ -176,17 +211,17 @@ fn take_with(h: Hall, b: Book, r: Request, fd: i32, mut c: Conn, jobs: std.sync.
 }
 
 /// Reads the requests received so far. While one is with a worker, the next waits.
-fn digest(h: Hall, fd: i32, mut c: Conn, jobs: std.sync.Channel<Job>, front: std.sync.Channel<Job>) needs { std.sys.Clock } {
+fn digest(h: Hall, mut s: Server, fd: i32, mut c: Conn, front: std.sync.Channel<Job>) needs { std.sys.Clock } {
     while !c.busy && !c.close {
         match parse_request(c.inbox.view_of()) {
             .More => {
                 // A big request is for those who have a key.
-                if !c.known && c.inbox.len() > MAX_HEAD + 65536 {
+                if c.who.is_empty() && c.inbox.len() > MAX_HEAD + 65536 {
                     let book = h.book()
                     let text = std.text.from_utf8_lossy(c.inbox.view_of()[..MAX_HEAD])
-                    c.known = book.with { b => knows(b, text) is .Some(_) }
+                    c.who = book.with { b => if knows(b, text) is .Some(p) { p.key } else { "" } }
                     std.sync.Shared.release(move book)
-                    if !c.known { answer(mut c.outbox, "413 Content Too Large", "Connection: close\r\n", "{}"); c.close = true }
+                    if c.who.is_empty() { answer(mut c.outbox, "413 Content Too Large", "Connection: close\r\n", "{}"); c.close = true }
                 }
                 return
             },
@@ -194,14 +229,17 @@ fn digest(h: Hall, fd: i32, mut c: Conn, jobs: std.sync.Channel<Job>, front: std
             .Got { request, used } => {
                 c.inbox.consume(used)
                 if std.text.eq_ignore_ascii_case(header(request.head, "connection"), "close") { c.close = true }
-                take(h, request, fd, mut c, jobs, front)
+                let from = c.outbox.len()
+                c.bare = request.method == "HEAD"
+                take(h, mut s, request, fd, mut c, front)
+                if c.bare && !c.busy { behead(mut c.outbox, from) }
                 if c.busy { return }
             },
         }
     }
 }
 
-fn on_ready(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32, readable: bool, jobs: std.sync.Channel<Job>, front: std.sync.Channel<Job>) needs { Sys } {
+fn on_ready(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32, readable: bool, front: std.sync.Channel<Job>) needs { Sys } {
     let .Some(c) = s.conns.remove(fd) else { return }
     let open = true
     if readable {
@@ -209,7 +247,8 @@ fn on_ready(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32, readable:
         let got: i64 = try { std.sys.Net.recv_upto(f, mut c.inbox, 65536)?.to_i64() } catch { e => if e.kind is .WouldBlock { -2 } else { -1 } }
         let _ = std.os.into_raw(move f)
         if got == 0 || got == -1 || c.inbox.len() > MAX_HEAD + MAX_BODY { open = false }
-        if open && got > 0 { c.seen = seconds(); if c.inbox.len() == got.to_u64() { c.since = c.seen }; digest(h, fd, mut c, jobs, front) }
+        if open && got > 0 { c.seen = seconds(); if c.inbox.len() == got.to_u64() { c.since = c.seen }; digest(h, mut s, fd, mut c, front) }
+        if c.inbox.len() > 65536 && !c.who.is_empty() && c.inbox.len() + s.luggage(c.who) > LUGGAGE { open = false }
     }
     let going = open && (c.busy || flush(mut poll, fd, mut c))
     s.conns.insert(fd, move c)
@@ -226,7 +265,7 @@ fn accept_all(h: Hall, mut s: Server, mut poll: std.sys.Poller, listener: i32) n
         if s.conns.len() >= MAX_CONNS {
             let out: i32 = -1
             let best: (bool, u64) = (true, 0)
-            for fd in s.conns.keys() { if s.conns.lookup(fd) is .Some(c) { if !c.busy && (out < 0 || !c.known && best.0 || c.known == best.0 && c.since < best.1) { out = fd; best = (c.known, c.since) } } }
+            for fd in s.conns.keys() { if s.conns.lookup(fd) is .Some(c) { let known = !c.who.is_empty(); if !c.busy && (out < 0 || !known && best.0 || known == best.0 && c.since < best.1) { out = fd; best = (known, c.since) } } }
             if out >= 0 { drop(h, mut s, mut poll, out) }
         }
         if s.conns.len() >= MAX_CONNS || !watch(mut poll, next, next.to_u64() + 1, std.sys.Interest.of(.Readable)) { raw_close(next); continue }
@@ -271,20 +310,25 @@ fn run(h: Hall, mut s: Server, mut poll: std.sys.Poller, listener: i32, stop: st
                     let going = true
                     // The client may be gone, and another have taken its number.
                     if c.serial == d.serial {
+                        let from = c.outbox.len()
                         if d.page is .Some(p) { answer_page(mut c.outbox, p) } else { answer(mut c.outbox, "200 OK", "", d.body) }
+                        if c.bare { behead(mut c.outbox, from) }
                         c.busy = false
+                        c.runs = false
                         c.seen = seconds()
                         c.since = c.seen
-                        digest(h, d.fd, mut c, jobs, front)
-                        going = flush(mut poll, d.fd, mut c)
+                        digest(h, mut s, d.fd, mut c, front)
+                        // An answer that its client does not read stays here: not too many of them.
+                        going = flush(mut poll, d.fd, mut c) && (c.outbox.is_empty() || c.who.is_empty() || c.outbox.len() + s.luggage(c.who) <= LUGGAGE)
                     }
                     s.conns.insert(d.fd, move c)
                     if !going { drop(h, mut s, mut poll, d.fd) }
                 }
             }
             else if e.hangup || e.error { drop(h, mut s, mut poll, (e.token.raw - 1).to_i32()) }
-            else { on_ready(h, mut s, mut poll, (e.token.raw - 1).to_i32(), e.readable, jobs, front) }
+            else { on_ready(h, mut s, mut poll, (e.token.raw - 1).to_i32(), e.readable, front) }
         }
+        s.pump(h, jobs)
         let now = seconds()
         if now >= s.gather_at && !s.gathering { s.gather(jobs, s.tries > 0) }
         for fd in s.conns.keys() { if s.conns.lookup(fd) is .Some(c) { if !c.busy && (now - c.seen > 75 || c.inbox.len() > 0 && now - c.since > 60) { drop(h, mut s, mut poll, fd) } } }
@@ -343,7 +387,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             let done: std.sync.Channel<Done> = std.sync.Channel.unbounded()
             defer std.sync.Channel.release(move done)
             let server = Server { conns: Map.new() }
-            let hall = Hall { dir, bin: args[2].clone(), door, library: std.sync.Mutex.new(std.sync.Shared.new(move book)), tokens: std.sync.Mutex.new(0), pen: std.sync.Mutex.new(0), shelf: std.sync.Mutex.new(Shelf { held: Map.new(), back: Map.new(), pins: Map.new() }), desk: std.sync.Mutex.new(move admin) }
+            let hall = Hall { dir, bin: args[2].clone(), door, library: std.sync.Mutex.new(std.sync.Shared.new(move book)), tokens: std.sync.Mutex.new(0), pen: std.sync.Mutex.new(0), shelf: std.sync.Mutex.new(Shelf { held: Map.new(), back: Map.new(), pins: Map.new(), runs: Map.new() }), desk: std.sync.Mutex.new(move admin) }
             scope {
                 let all = Vec.new()
                 for _ in 0..WORKERS { all.push(fork { work(hall, jobs, done, bell) }) }

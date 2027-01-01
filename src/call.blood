@@ -102,6 +102,7 @@ pub fn unsendable(route: str, args: std.json.Value) -> str {
     for k in r.header {
         known.push(k.clone())
         let v = member(args, k)
+        if !v.is_null() && steers(k) { return "`$k` would change the method, the host or the connection, and is never sent: leave it out" }
         if !v.is_null() && (odd(k) || odd(std.text.join(parts(v), ","))) { return "`$k` is sent as a header, and holds a line end or another control character" }
     }
     for spot in spots(r.path) {
@@ -132,4 +133,94 @@ pub fn unsent(route: str, args: std.json.Value) -> Vec<str> {
         if values[i].is_null() || r.query.contains(k) && none || r.header.contains(k) && std.text.join(parts(values[i]), ",").trim().is_empty() { out.push(k) }
     } }
     out
+}
+
+// ---- what the user reads ----
+
+/// What a schema says of one argument.
+enum Part { Free, Unknown, Known { schema: std.json.Value } }
+
+fn follow(root: std.json.Value, to: str) -> std.json.Value {
+    if !to.starts_with("#/") { return .Null }
+    let at = root.clone()
+    for p in to[2..].clone().split("/") { at = member(at, p.replace("~1", "/").replace("~0", "~")) }
+    at
+}
+
+/// The argument `key` in the schema `s`. `fuel`: how much is still looked at, since a source may send a maze.
+fn part_of(root: std.json.Value, s: std.json.Value, key: str, mut fuel: u64) -> Part {
+    if !s.is_object() || fuel == 0 { return .Free }
+    fuel -= 1
+    let to = words(s, "$$ref")
+    if !to.is_empty() { return part_of(root, follow(root, to), key, mut fuel) }
+    let all = member(s, "properties")
+    if all.get_view(key) is .Some(x) { return .Known { schema: x.to_owned() } }
+    let free = !all.is_object()
+    for w in ["allOf", "anyOf", "oneOf"][..].to_vec() {
+        let l = member(s, w)
+        for i in 0..l.len() { match part_of(root, l.at(i) ?? .Null, key, mut fuel) { .Known { schema } => return .Known { schema: schema.clone() }, .Unknown => free = false, .Free => () } }
+    }
+    let more = member(s, "additionalProperties")
+    if more.is_object() { return .Known { schema: more } }
+    if more.as_bool() is .Some(b) { return if b { .Free } else { .Unknown } }
+    if free || !member(s, "patternProperties").is_null() { .Free } else { .Unknown }
+}
+/// What a schema says of the parts of a list.
+fn items_of(root: std.json.Value, s: std.json.Value, mut fuel: u64) -> std.json.Value {
+    if !s.is_object() || fuel == 0 { return .Null }
+    fuel -= 1
+    let to = words(s, "$$ref")
+    if !to.is_empty() { return items_of(root, follow(root, to), mut fuel) }
+    let one = member(s, "items")
+    if one.is_object() { return one }
+    for w in ["allOf", "anyOf", "oneOf"][..].to_vec() { let l = member(s, w); for i in 0..l.len() { let x = items_of(root, l.at(i) ?? .Null, mut fuel); if x.is_object() { return x } } }
+    .Null
+}
+
+/// One line of a waiting call. `label`: where the value is, which the agent chose. All the others are Magma's own words, and the page shows them apart:
+/// `kind` of value, `text` that a mail in base64 stands for, `mark` on an argument that is not what it seems.
+pub struct Fact { label: str, kind: str, value: str, text: str = "", mark: str = "" }
+
+/// What a tool takes, as its source describes it. `unsent`: what this call gives and Magma leaves out.
+pub struct Shape { root: std.json.Value, unsent: Vec<str>, fuel: u64 = 100000 }
+
+/// Whether the source says which arguments the tool takes.
+pub fn Shape.silent(s: Shape) -> bool { let fuel: u64 = 1000; part_of(s.root, s.root, "", mut fuel) is .Free }
+
+fn simple(k: str) -> bool { for c in std.bytes.of_str(k) { if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return false } }; !k.is_empty() }
+
+/// The values of `v`, a line each, so that nothing of them is out of sight. `s`: its own schema.
+pub fn facts(label: str, v: std.json.Value, s: std.json.Value, mark: str, mut shape: Shape, mut out: Vec<Fact>) {
+    match v {
+        .Object { keys, values } => {
+            if keys.len() == 0 { out.push(Fact { label: label.clone(), kind: "empty object", value: "{}", mark: mark.clone() }) }
+            for i in 0..keys.len() {
+                let k = keys[i].clone()
+                // A name that could pass for something else is in quotes.
+                let at = if !simple(k) { "$label[${quote(k)}]" } else if label.is_empty() { k.clone() } else { "$label.$k" }
+                let fuel = shape.fuel
+                let part = part_of(shape.root, s, k, mut fuel)
+                shape.fuel = fuel
+                let word = if !mark.is_empty() { mark.clone() } else if label.is_empty() && shape.unsent.contains(k) { "not sent" } else if part is .Unknown { "not known to this tool" } else { "" }
+                facts(at, values[i], if part is .Known { schema } { schema } else { .Null }, word, mut shape, mut out)
+            }
+        },
+        .List { items } => {
+            if items.len() == 0 { out.push(Fact { label: label.clone(), kind: "empty list", value: "[]", mark: mark.clone() }) }
+            let fuel = shape.fuel
+            let one = items_of(shape.root, s, mut fuel)
+            shape.fuel = fuel
+            for i in 0..items.len() { facts("$label[$i]", items[i], one, mark, mut shape, mut out) }
+        },
+        .Str { value } => {
+            // A mail is given in base64: what it says is shown first, when it can be read in one way only.
+            let mail = label == "raw" || label.ends_with(".raw")
+            let text = if mail { decoded(value) } else { "" }
+            let word = if mail && text.is_empty() && value.len() > 15 && !value.trim().contains(" ") { "not readable: if it is base64, Magma cannot show what it says" } else { "" }
+            out.push(Fact { label: label.clone(), kind: if value.is_empty() { "empty text" } else { "text" }, value: value.clone(), text, mark: if mark.is_empty() { word } else { mark.clone() } })
+        },
+        .Number { .. } => out.push(Fact { label: label.clone(), kind: "number", value: v.encode(), mark: mark.clone() }),
+        .Bool { .. } => out.push(Fact { label: label.clone(), kind: "true or false", value: v.encode(), mark: mark.clone() }),
+        .Null => out.push(Fact { label: label.clone(), kind: "nothing", value: "null", mark: mark.clone() }),
+    }
 }

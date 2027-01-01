@@ -1,26 +1,41 @@
 /// What was done: a line of JSON for each call, in DIR/journal.jsonl. The arguments are not written.
+/// What the user decided on the web page, and what came of it, is also in DIR/decisions.jsonl: an agent cannot fill that one to push the older lines out.
 namespace magma
 
-const PAGE: u64 = 5000000   // bytes, after which the journal becomes journal.1.jsonl
+const PAGE: u64 = 5000000   // bytes, after which a file becomes NAME.1.jsonl
+const OLD: u64 = 4          // files of the journal kept before that
 
+/// `n`: how many calls one line stands for.
 @derive(std.Json)
-pub struct Note { at: i64, client: str, what: str, how: str, ms: u64 = 0, why: str = "" }
+pub struct Note { at: i64, client: str, what: str, how: str, ms: u64 = 0, why: str = "", n: u64 = 1 }
 
 pub fn today() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
 
-/// Adds lines. A journal that cannot be written does not stop the calls.
-pub fn write_notes(h: Hall, all: Vec<Note>) needs { std.sys.Fs } {
+/// Adds a note, or counts it with the same one of the same moment.
+pub fn jot(mut all: Vec<Note>, move n: Note) {
+    for i in 0..all.len() { if all[i].what == n.what && all[i].how == n.how && all[i].client == n.client && all[i].why == n.why { all[i].n += 1; return } }
+    all.push(n)
+}
+
+/// Adds lines to one file, and makes room after them.
+fn add(dir: str, name: str, old: u64, all: Vec<Note>) needs { std.sys.Fs } {
     if all.is_empty() { return }
     let text = std.bytes.Bytes.new()
     for n in all { text.push_str("${std.json.encode(n)}\n") }
-    let file = "${h.dir}/journal.jsonl"
-    h.pen.with { mut _n =>
-        try {
-            let fd = std.sys.Fs.open(file, .Append)?
-            let size = std.sys.Fs.size(fd) ?? 0
-            let wrote = try { std.sys.Fs.write_all(fd, text.view_of())?; true } catch { _ => false }
-            std.sys.Fs.close_quiet(move fd)
-            if wrote && size > PAGE { std.sys.Fs.rename(file, "${h.dir}/journal.1.jsonl")? }
-        } catch { std.sys.IoError { .. } => () }
-    }
+    let file = "$dir/$name.jsonl"
+    try {
+        let fd = std.sys.Fs.open(file, .Append)?
+        let size = std.sys.Fs.size(fd) ?? 0
+        let wrote = try { std.sys.Fs.write_all(fd, text.view_of())?; true } catch { _ => false }
+        std.sys.Fs.close_quiet(move fd)
+        if wrote && size > PAGE {
+            for k in 1..old { let i = old - k; if std.sys.Fs.exists("$dir/$name.$i.jsonl")? { std.sys.Fs.rename("$dir/$name.$i.jsonl", "$dir/$name.${i + 1}.jsonl")? } }
+            std.sys.Fs.rename(file, "$dir/$name.1.jsonl")?
+        }
+    } catch { std.sys.IoError { .. } => () }
+}
+
+/// Writes what was done. A journal that cannot be written does not stop the calls. `decided`: those of these lines that come from the user's word on the web page.
+pub fn write_notes(h: Hall, all: Vec<Note>, decided: Vec<Note>) needs { std.sys.Fs } {
+    h.pen.with { mut _n => { add(h.dir, "journal", OLD, all); add(h.dir, "decisions", 1, decided) } }
 }

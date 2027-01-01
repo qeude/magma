@@ -74,40 +74,15 @@ fn decoded(value: str) -> str {
     std.bytes.to_str(bytes) catch { _ => "" }
 }
 
-/// The arguments of a call, one line for each value, so that nothing of them is out of sight.
-fn facts(label: str, v: std.json.Value, mut out: Vec<(str, str)>) {
-    match v {
-        .Object { keys, values: _ } => {
-            if keys.len() == 0 { out.push((label.clone(), "{}")); return }
-            for i in 0..keys.len() { let k = keys[i].clone(); facts(if label.is_empty() { k.clone() } else { "$label.$k" }, value_at(v, i), mut out) }
-        },
-        .List { items } => {
-            if items.len() == 0 { out.push((label.clone(), "[]")); return }
-            for i in 0..items.len() { facts("$label[$i]", items[i].clone(), mut out) }
-        },
-        .Str { value } => {
-            // A mail is given in base64: what it says is shown first, when it can be read in one way only.
-            defer out.push((label.clone(), value.clone()))
-            if label == "raw" || label.ends_with(".raw") {
-                let text = decoded(value)
-                if !text.is_empty() { out.push(("$label, as text", text)) }
-            }
-        },
-        _ => out.push((label.clone(), v.encode())),
-    }
-}
-fn value_at(v: std.json.Value, i: u64) -> std.json.Value { match v { .Object { keys: _, values } => values[i].clone(), _ => .Null } }
-
 // ---- approvals ----
 
-/// What the source says of a tool.
-fn about_of(b: Book, path: str) -> str { for i in 0..b.catalog.tools.len() { if b.catalog.path(i) == path { return plain_text(first(b.catalog.tools[i].about, 240)) } }; "" }
-
-pub struct Wait { id: str, held: Held }
+/// `takes`: the arguments of its tool, as the source describes them.
+pub struct Wait { id: str, held: Held, takes: std.json.Value = .Null }
 pub fn waiting_of(s: Shelf) -> Vec<Wait> {
     let out: Vec<Wait> = []
     for id in s.held.keys() { if s.held.lookup(id) is .Some(x) { if x.said is .Waits { out.push(Wait { id: id.clone(), held: x.clone() }) } } }
-    out.sort_by({ a, b => if a.held.run != b.held.run { if a.held.run < b.held.run { .Less } else { .Greater } } else if a.id < b.id { .Less } else { .Greater } })
+    // A new one comes last: nothing moves under the user's finger.
+    out.sort_by({ a, b => if a.held.order < b.held.order { .Less } else { .Greater } })
     out
 }
 
@@ -127,14 +102,33 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
             if n > 1 { post(mut v, "/answer", "") { v => { for w in all { hidden(mut v, "id", w.id) }; hidden(mut v, "say", "no"); send(mut v, "Decline all $n", "") } } }
         }
         for w in all {
-            let about = about_of(b, w.held.path)
+            let at = b.catalog.place(w.held.path)
+            let about = if at is .Some(i) { plain_text(first(b.catalog.tools[i].about, 240)) } else { "" }
             v.section(class: "panel call") { v =>
-                v.el("header") { v => { v.h2(class: "mono") { v => say(mut v, w.held.path) }; v.p { v => say(mut v, "from ${w.held.client}, expires ${ago(w.held.since + 3600, now)}") }; if !about.is_empty() { v.p(class: "what") { v => say(mut v, about) } } } }
-                let lines: Vec<(str, str)> = []
-                facts("", std.json.Value.parse(w.held.args) catch { _ => .Null }, mut lines)
-                v.dl(class: "facts") { v => for i in 0..lines.len() { let (k, x) = lines[i]; v.div { v => { v.dt { v => say(mut v, if k.is_empty() { "arguments" } else { plain_text(k) }) }; v.dd { v =>
-                    if i > 0 && { let (up, _) = lines[i - 1]; up == "$k, as text" } { v.details { v => { v.summary { v => say(mut v, "As it is sent, in base64 (${x.len()} characters)") }; v.pre { v => say(mut v, plain_text(x)) } } } } else { v.pre { v => say(mut v, plain_text(x)) } }
-                } } } } }
+                v.el("header") { v =>
+                    v.h2(class: "mono") { v => say(mut v, w.held.path) }
+                    v.p { v => say(mut v, "from ${w.held.client}, expires ${ago(w.held.since + 3600, now)}") }
+                    if !about.is_empty() { v.p(class: "what") { v => say(mut v, about) } }
+                    if at is .Some(i) { let t = b.catalog.tools[i].clone(); let why = doubt(t); if !why.is_empty() { v.p(class: "what own") { v => { say(mut v, "$why You can let it go without asking on the page of "); v.link("/sources/${b.catalog.sources[t.source].name}") { v => say(mut v, b.catalog.sources[t.source].name) }; say(mut v, ".") } } } }
+                }
+                if !w.held.sends.is_empty() { v.div(class: "sends") { v => { v.span(class: "own") { v => say(mut v, "Sends") }; v.code { v => say(mut v, w.held.sends) } } } }
+                let shape = Shape { root: w.takes.clone(), unsent: w.held.unsent.clone() }
+                let lines: Vec<Fact> = []
+                facts("", std.json.Value.parse(w.held.args) catch { _ => .Null }, w.takes, "", mut shape, mut lines)
+                if shape.silent() && lines.len() > 0 && !lines[0].label.is_empty() { v.p(class: "own lone") { v => say(mut v, "The source of this tool does not say which arguments it takes: Magma cannot tell those it ignores.") } }
+                v.dl(class: "facts") { v => for x in lines { v.div { v =>
+                    v.dt { v => { if x.label.is_empty() { v.span(class: "own") { v => say(mut v, "no argument") } } else { say(mut v, x.label); v.span(class: "own") { v => say(mut v, x.kind) } } } }
+                    v.dd { v =>
+                        if !x.mark.is_empty() { v.p(class: "own warn") { v => say(mut v, x.mark) } }
+                        if x.label.is_empty() { () }
+                        else if x.text.is_empty() { v.pre { v => say(mut v, x.value) } }
+                        else {
+                            v.p(class: "own") { v => say(mut v, "Magma reads this base64 as:") }
+                            v.pre { v => say(mut v, x.text) }
+                            v.details { v => { v.summary { v => say(mut v, "As it is sent, in base64 (${x.value.len()} characters)") }; v.pre { v => say(mut v, x.value) } } }
+                        }
+                    }
+                } } }
                 v.div(class: "acts") { v =>
                     post(mut v, "/answer", "") { v => { hidden(mut v, "id", w.id); hidden(mut v, "say", "yes"); send(mut v, "Approve", "first") } }
                     post(mut v, "/answer", "") { v => { hidden(mut v, "id", w.id); hidden(mut v, "say", "no"); send(mut v, "Decline", "") } }
@@ -166,17 +160,17 @@ fn table_of(mut v: web.View<()>, all: Vec<Note>, now: i64) {
         v.tbody { v => for x in all { v.tr { v =>
             v.td(class: "path") { v => { v.code { v => by_parts(mut v, x.what) }; if !x.why.is_empty() { v.span(class: "why") { v => say(mut v, x.why) } } } }
             v.td(class: "wide") { v => say(mut v, x.client) }
-            v.td(class: if x.how == "failed" || x.how == "forbidden" { "bad" } else { "" }) { v => say(mut v, x.how) }
+            v.td(class: if x.how == "failed" || x.how == "forbidden" { "bad" } else { "" }) { v => say(mut v, if x.n > 1 { "${x.how}, ${x.n} times" } else { x.how.clone() }) }
             v.td(class: "n wide") { v => say(mut v, if x.ms == 0 { "" } else { "${x.ms} ms" }) }
             v.td(class: "when") { v => say(mut v, ago(x.at, now)) }
         } } }
     } }
 }
 
-/// The last lines of the journal, the newest first.
-pub fn last_notes(dir: str, n: u64) -> Vec<Note> needs { std.sys.Fs } {
+/// The last lines of `journal` or `decisions`, the newest first.
+pub fn last_notes(dir: str, name: str, n: u64) -> Vec<Note> needs { std.sys.Fs } {
     let out: Vec<Note> = []
-    for f in ["journal.jsonl", "journal.1.jsonl"][..].to_vec() {
+    for f in ["$name.jsonl", "$name.1.jsonl"][..].to_vec() {
         let text = std.bytes.Bytes.new()
         try {
             let fd = std.sys.Fs.open("$dir/$f", .Read)?
@@ -191,10 +185,11 @@ pub fn last_notes(dir: str, n: u64) -> Vec<Note> needs { std.sys.Fs } {
     out
 }
 
-pub fn journal_page(all: Vec<Note>, now: i64) -> str {
+pub fn journal_page(decided: Vec<Note>, all: Vec<Note>, now: i64) -> str {
     frame("/journal") { v =>
         title(mut v, "Journal", "The last ${some(all.len(), "line", "lines")}. Arguments and answers are never written down.")
-        v.section(class: "panel") { v => if all.is_empty() { v.p(class: "sub") { v => say(mut v, "No call yet.") } } else { table_of(mut v, all, now) } }
+        if !decided.is_empty() { v.section(class: "panel") { v => { v.h2 { v => say(mut v, "What you decided here") }; table_of(mut v, decided, now) } } }
+        v.section(class: "panel") { v => { v.h2 { v => say(mut v, "All calls") }; if all.is_empty() { v.p(class: "sub") { v => say(mut v, "No call yet.") } } else { table_of(mut v, all, now) } } }
     }
 }
 

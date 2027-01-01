@@ -160,7 +160,7 @@ fn change(h: Hall, what: str, with: |mut Settings| -> str) -> str needs { std.sy
     if why.is_empty() {
         if !h.reopen() { return "the new settings could not be read" }
         prune(h)
-        write_notes(h, [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }])
+        write_notes(h, [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }], [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }])
     }
     why
 }
@@ -223,7 +223,7 @@ fn describe(h: Hall, url: str) -> std.Result<(str, str, str), str> needs { Out, 
 /// The user's word on calls that wait.
 fn judge(h: Hall, ids: Vec<str>, yes: bool) -> u64 { h.shelf.with { mut s =>
     let n: u64 = 0
-    for id in ids { if s.held.lookup(id) is .Some(x) { if x.said is .Waits { let y = x.clone(); y.said = if yes { .Yes } else { .No }; s.held.insert(id.clone(), y); n += 1 } } }
+    for id in ids { if s.held.lookup(id) is .Some(x) { if x.said is .Waits { let y = x.clone(); y.said = if yes { .Yes } else { .No }; y.page = true; s.held.insert(id.clone(), y); n += 1 } } }
     n
 } }
 
@@ -245,11 +245,11 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
     // Cut only after what is known: elsewhere it could fall within a character.
     let name = if r.path.starts_with("/sources/") { r.path[9..].clone() } else if r.path.starts_with("/profiles/") { r.path[10..].clone() } else { "" }
     match r.path {
-        "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "Refresh: 60\r\n" }, body: waiting_page(b, w, last_notes(h.dir, 400), now) } },
+        "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; for i in 0..w.len() { if b.catalog.place(w[i].held.path) is .Some(k) { w[i].takes = b.catalog.takes(k) } }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "" }, body: waiting_page(b, w, last_notes(h.dir, "decisions", 100), now) } },
         "/sources" => Reply { status: "200 OK", body: sources_page(b, now, "") },
         "/profiles" => Reply { status: "200 OK", body: profiles_page(b, "") },
         "/pages" => Reply { status: "200 OK", body: leaves_page(leaves(h.dir), now) },
-        "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, 300), now) },
+        "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, "decisions", 50), last_notes(h.dir, "journal", 300), now) },
         "/api/oauth/callback" => come_back(h, b, r.path, f, mut again),
         _ => {
             if r.path.starts_with("/api/oauth/callback/") { return come_back(h, b, r.path, f, mut again) }
@@ -402,7 +402,7 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             })
             if why.is_empty() { go("/profiles/$name") } else { bad(why) }
         },
-        "/profiles/remove" => { let why = change(h, "profiles/$name: removed", { mut set => { set.profiles.retain({ p => p.name != name }); "" } }); if why.is_empty() { go("/profiles") } else { bad(why) } },
+        "/profiles/remove" => { let why = change(h, "profiles/$name: removed", { mut set => { set.profiles.retain({ p => p.name != name }); orphan(h.dir, name); "" } }); if why.is_empty() { go("/profiles") } else { bad(why) } },
         _ => Reply { status: "404 Not Found", body: nothing_here() },
     }
 }

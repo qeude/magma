@@ -2,7 +2,7 @@
 namespace magma
 
 pub enum Task { Run, Gather { missing: bool }, Page { request: Request } }
-pub struct Job { task: Task, fd: i32 = -1, serial: u64 = 0, id: str = "", who: Profile, code: str = "" }
+pub struct Job { task: Task, fd: i32 = -1, serial: u64 = 0, id: str = "", who: Profile, code: str = "", run: u64 = 0 }
 /// An answer for the connection `fd`; -1: the sources have been asked; -2: they must be.
 pub struct Done { fd: i32, serial: u64, body: str = "", page: Option<Reply> = .None }
 /// A call the code waits for.
@@ -15,7 +15,12 @@ struct Seat { run: u64, here: bool, fd: i32, serial: u64, id: str }
 bundle Hands = { Out, std.sys.Random, std.sys.Process }
 
 const PATIENCE: u64 = 300000000000   // ns one run may take, without the time the user takes
+const GLANCE: u64 = 500000000        // ns between two looks at whether its client is still there
+const CALLS: u64 = 5000              // calls of one run
+const SPEECH: u64 = 8388608          // bytes of one message of the code: a call, or the result
+const CROWD: u64 = 250000            // values in it
 const LINGER: u64 = 50000000000     // ns a request waits for the user's answer on the web page
+const LONG: str = "a call or the result is too long: 8 MB at most"
 const ASK: str = "These calls were not made. Show the user each of them, with everything it would send or change, and wait for their answer. Only if they clearly say yes, call the tool `resume` with the ids and action `accept`; if not, with `decline`. Never decide for them. The code then goes on from where it stopped"
 
 fn fault(id: u64, why: str) -> str { "{\"id\":$id,\"fault\":${quote(why)}}\n" }
@@ -33,9 +38,9 @@ fn whole(r: std.json.Value) -> str {
 
 fn refused(id: u64, code: str, why: str) -> str { "{\"id\":$id,\"result\":{\"ok\":false,\"error\":{\"code\":${quote(code)},\"message\":${quote(why)}}}}\n" }
 
-/// Makes the calls of one message of the code, and gives their answers. Those the user must approve go to `asks` instead, unless `agreed`.
-/// The rights are those of now, not of when the run began: what the user has taken away meanwhile is refused.
-fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, agreed: bool, mut asks: Vec<Ask>, mut sessions: Map<str, str>) -> str needs { Hands } {
+/// Makes the calls of one message of the code, and gives their answers, until `end` or until nobody waits for them. Those the user must approve go to `asks` instead, unless `agreed`.
+/// `page`: the ids of those that the user approved on the web page. The rights are those of now, not of when the run began: what the user has taken away meanwhile is refused.
+fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, run: u64, end: u64, agreed: bool, page: Vec<u64>, mut asks: Vec<Ask>, mut sessions: Map<str, str>) -> str needs { Hands } {
     let out = ""
     let book = h.book()
     let (who, live) = book.with { b => {
@@ -47,32 +52,41 @@ fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, agreed: bool, m
     let far: Vec<Query> = []
     let made: Vec<Call> = []
     let notes: Vec<Note> = []
+    let decided: Vec<Note> = []
     let at = today()
     for q in calls {
+        if std.sys.Clock.now() > end { break }
         if q.path == "search" { out = "$out{\"id\":${q.id},\"result\":${c.search(who, q.args)}}\n"; continue }
         if q.path == "describe.tool" { out = "$out{\"id\":${q.id},\"result\":${c.describe(who, words(q.args, "path"))}}\n"; continue }
         if q.path == "pages.save" || q.path == "pages.list" || q.path == "pages.remove" {
             let book = h.book()
             let said = book.with { b => leaf_call(h, who.name, page_of(b), q.path, q.args) }
             std.sync.Shared.release(move book)
+            if q.path != "pages.list" { jot(mut notes, Note { at, client: who.name.clone(), what: q.path.clone(), how: if said.starts_with("{\"ok\":true") { "done" } else { "failed" } }) }
             out = "$out{\"id\":${q.id},\"result\":$said}\n"
             continue
         }
         let .Some(i) = c.find(who, q.path) else { out = "$out${fault(q.id, "no tool ${q.path}: use tools.search()")}"; continue }
         if !live.contains(stamp(c.sources[c.tools[i].source])) { out = "$out${refused(q.id, "not_allowed", "the source of this tool was removed or changed: run the code again")}"; continue }
-        match c.leave(who, i, q.args) {
-            .Go => (),
-            .Never { why } => { out = "$out${refused(q.id, "not_allowed", why)}"; notes.push(Note { at, client: who.name.clone(), what: q.path.clone(), how: "forbidden" }); continue },
-            .Ask => if !agreed { asks.push(Ask { call: q.clone(), id: std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => { out = "$out${refused(q.id, "not_allowed", "no random number could be had")}"; continue } }) }); continue },
+        if twice(q.args) { out = "$out${refused(q.id, "invalid", "an argument is given twice: give it once")}"; continue }
+        let route = c.route(i)
+        let no = if route.is_empty() { "" } else { unsendable(route, q.args) }
+        let leave = c.leave(who, i, q.args)
+        if leave is .Never { why } { out = "$out${refused(q.id, "not_allowed", why)}"; jot(mut notes, Note { at, client: who.name.clone(), what: q.path.clone(), how: "forbidden" }); continue }
+        if !no.is_empty() { out = "$out${refused(q.id, "invalid", no)}"; continue }
+        if leave is .Ask && !agreed {
+            if burden(q.args.encode(), q.args) > HEFT { out = "$out${refused(q.id, "not_allowed", "this call needs the user's approval, and is too long for them to read: 1 MB or about 10,000 values at most")}"; continue }
+            asks.push(Ask { call: q.clone(), id: std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => { out = "$out${refused(q.id, "not_allowed", "no random number could be had")}"; continue } }) })
+            continue
         }
         let s = c.sources[c.tools[i].source].clone()
-        far.push(Query { session: sessions.lookup(mark(s)) ?? "", source: s, method: "tools/call", params: "{\"name\":${quote(c.tools[i].name)},\"arguments\":${if q.args.is_object() { q.args.encode() } else { "{}" }}}", route: c.route(i), args: q.args.clone() })
+        far.push(Query { session: sessions.lookup(mark(s)) ?? "", source: s, method: "tools/call", params: "{\"name\":${quote(c.tools[i].name)},\"arguments\":${if q.args.is_object() { q.args.encode() } else { "{}" }}}", route, args: q.args.clone() })
         made.push(q.clone())
     }
     // Sixteen at a time: code may ask for hundreds.
     let said: Vec<Said> = []
     let start = std.sys.Clock.now()
-    while said.len() < far.len() { for r in ask_all(h.door, h.dir, h.tokens, far.slice(said.len(), std.num.min(said.len() + 16, far.len())), true) { said.push(r.clone()) } }
+    while said.len() < far.len() && std.sys.Clock.now() < end && !h.shelf.with({ mut s => s.lost(run) }) { for r in ask_all(h.door, h.dir, h.tokens, far.slice(said.len(), std.num.min(said.len() + 16, far.len())), true) { said.push(r.clone()) } }
     let ms = (std.sys.Clock.now() - start) / 1000000
     for i in 0..said.len() {
         let r = said[i].clone()
@@ -84,11 +98,16 @@ fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, agreed: bool, m
         out = "$out{\"id\":${made[i].id},\"result\":$result}\n"
         let good = r.trouble.is_empty() && !(member(r.result, "isError").as_bool() ?? false)
         // What a source says of a failure may hold the user's data: only that it did not answer is written.
-        notes.push(Note { at, client: who.name.clone(), what: made[i].path.clone(), how: if good { "done" } else { "failed" }, ms, why: if r.trouble.is_empty() { "" } else { in_short(far[i].source.name, r.status) } })
+        let n = Note { at, client: who.name.clone(), what: made[i].path.clone(), how: if good { "done" } else { "failed" }, ms, why: if r.trouble.is_empty() { "" } else { in_short(far[i].source.name, r.status) } }
+        if page.contains(made[i].id) { decided.push(n.clone()) }
+        notes.push(n)
     }
-    write_notes(h, notes)
+    write_notes(h, notes, decided)
     out
 }
+
+/// The method and the address of a call to an HTTP API, made by what will send it. Without the headers: they hold keys.
+fn address(s: Source, route: str, args: std.json.Value) -> str { let l = rest(s, "", route, args) catch { _ => return "" }; "${l.method.replace("~", "")} ${l.url}" }
 
 /// What the journal says of a failure: the status alone, since the source's own words may repeat what it was asked.
 fn in_short(name: str, status: u64) -> str { if status == 0 { "$name did not answer" } else if status == 200 { "$name answered with an error" } else { "$name answered HTTP $status" } }
@@ -136,7 +155,7 @@ fn reply(h: Hall, mut seat: Seat, result: str, done: std.sync.Channel<Done>, bel
         let run = seat.run
         let t: Option<Target> = h.shelf.with { mut s => s.back.remove(run) }
         if t is .Some(x) { seat.here = true; seat.fd = x.fd; seat.serial = x.serial; seat.id = x.id.clone(); break }
-        if std.sys.Clock.now() > end { return }
+        if std.sys.Clock.now() > end || h.shelf.with({ mut s => s.lost(run) }) { return }
         std.sys.Clock.sleep(std.time.millis(50))
     }
     let _ = done.try_send(Done { fd: seat.fd, serial: seat.serial, body: "{\"jsonrpc\":\"2.0\",\"id\":${seat.id},\"result\":$result}" })
@@ -149,13 +168,21 @@ fn consult(h: Hall, page: str, c: Catalog, who: Profile, asks: Vec<Ask>, mut sea
     let now = std.sys.Clock.now()
     let run = seat.run
     let ids = asks.map { a => a.id.clone() }
-    let all = asks.map { a => Held { run, who: who.key.clone(), client: who.name.clone(), path: a.call.path.clone(), args: a.call.args.encode(), since: today() } }
-    if !h.shelf.with({ mut s => s.keep(run, ids, all) }) {
+    let all: Vec<Held> = []
+    for a in asks {
+        let args = a.call.args.encode()
+        let x = Held { run, who: who.key.clone(), client: who.name.clone(), path: a.call.path.clone(), args, since: today(), size: burden(args, a.call.args) }
+        if c.find(who, a.call.path) is .Some(i) { let route = c.route(i); if !route.is_empty() { x.sends = address(c.sources[c.tools[i].source], route, a.call.args); x.unsent = unsent(route, a.call.args) } }
+        all.push(x)
+    }
+    let why = h.shelf.with { mut s => s.keep(run, ids, all) }
+    if !why.is_empty() {
         let out = ""
-        for a in asks { out = "$out${refused(a.call.id, "not_allowed", "too many calls already wait for the user: ask for fewer at once")}" }
+        for a in asks { out = "$out${refused(a.call.id, "not_allowed", why)}" }
         return out
     }
-    write_notes(h, all.map { x => Note { at: x.since, client: x.client.clone(), what: x.path.clone(), how: "waiting" } })
+    bell.wake()   // its place among those that run is free
+    write_notes(h, all.map { x => Note { at: x.since, client: x.client.clone(), what: x.path.clone(), how: "waiting" } }, [])
     let shown: Vec<str> = []
     for i in 0..ids.len() { shown.push(show_held(ids[i], all[i])) }
     reply(h, mut seat, pause_note(std.text.join(shown, ","), if who.approval == "page" { by_page(page) } else { ASK }), done, bell)
@@ -165,15 +192,23 @@ fn consult(h: Hall, page: str, c: Catalog, who: Profile, asks: Vec<Ask>, mut sea
             let yes: Vec<Call> = []
             let out = ""
             let notes: Vec<Note> = []
+            let decided: Vec<Note> = []
+            let page: Vec<u64> = []
             for i in 0..asks.len() {
-                notes.push(Note { at: today(), client: who.name.clone(), what: asks[i].call.path.clone(), how: if v[i] { "approved" } else { "declined" } })
-                if v[i] { yes.push(asks[i].call.clone()) } else { out = "$out${refused(asks[i].call.id, "declined", "the user said no: do not try it another way")}" }
+                let n = Note { at: today(), client: who.name.clone(), what: asks[i].call.path.clone(), how: if v[i].yes { "approved" } else { "declined" } }
+                if v[i].page { decided.push(n.clone()); page.push(asks[i].call.id) }
+                notes.push(n)
+                if v[i].yes { yes.push(asks[i].call.clone()) } else { out = "$out${refused(asks[i].call.id, "declined", "the user said no: do not try it another way")}" }
             }
-            write_notes(h, notes)
+            write_notes(h, notes, decided)
+            h.shelf.with { mut s => s.wake(run) }
             let none: Vec<Ask> = []
-            return "$out${settle(h, c, who, yes, true, mut none, mut sessions)}"
+            return "$out${settle(h, c, who, yes, run, std.sys.Clock.now() + PATIENCE, true, page, mut none, mut sessions)}"
         }
-        if std.sys.Clock.now() - now > KEPT { return "" }
+        if std.sys.Clock.now() - now > KEPT {
+            write_notes(h, all.map { x => Note { at: today(), client: x.client.clone(), what: x.path.clone(), how: "expired" } }, [])
+            return ""
+        }
         // A request that waits for the answer on the web page is not kept so long that its client gives up.
         let t = std.sys.Clock.now()
         if h.shelf.with({ mut s => if s.back.lookup(run) is .Some(x) { t - x.at > LINGER } else { false } }) { reply(h, mut seat, pause_note(std.text.join(shown, ","), by_page(page)), done, bell) }
@@ -186,25 +221,35 @@ fn converse(h: Hall, page: str, c: Catalog, who: Profile, mut child: std.sys.IoC
     let end = std.sys.Clock.now() + PATIENCE
     child.write_all(std.bytes.of_str("${quote(code)}\n")) ?? ()
     let rx = std.bytes.Bytes.new()
+    let run = seat.run
+    let made: u64 = 0
     while true {
         let now = std.sys.Clock.now()
         if now >= end { return failed("stopped after 5 minutes") }
-        let got = child.read_stdout_within(mut rx, end - now) catch { _ => 0 }
+        if h.shelf.with({ mut s => s.lost(run) }) { return "" }
+        let got = child.read_stdout_within(mut rx, std.num.min(end - now, GLANCE)) catch { e => if e.kind is .TimedOut { continue } else { 0 } }
         if got == 0 { return failed("the run stopped without an answer: too much memory or time, or a forbidden action") }
         let calls: Vec<Call> = []
         let used: u64 = 0
         let last: std.json.Value = .Null
         for i in rx.len() - got..rx.len() {
             if rx.view_of()[i] != '\n' { continue }
+            if i - used > SPEECH { return failed(LONG) }
+            if crowded(rx.view_of()[used..i], CROWD) { return failed("a call or the result holds too many values: $CROWD at most") }
             let v: std.json.Value = std.json.Value.parse_bytes(rx.view_of()[used..i]) catch { _ => .Null }
             used = i + 1
+            // What the code sends is not for it to choose: without an answer it would only sleep.
+            if !v.is_object() { return failed("a call or the result is not JSON, or is nested too deep") }
             if words(v, "t") != "call" { last = v; break }
             calls.push(Call { id: member(v, "id").as_u64() ?? 0, path: words(v, "path"), args: if member(v, "args").is_object() { member(v, "args") } else { std.json.Value.parse("{}") ?? .Null } })
         }
         if !last.is_null() { return report(last) }
         rx.consume(used)
+        if rx.len() > SPEECH { return failed(LONG) }
+        made += calls.len()
+        if made > CALLS { return failed("a run makes $CALLS calls at most") }
         let asks: Vec<Ask> = []
-        let out = settle(h, c, who, calls, false, mut asks, mut sessions)
+        let out = settle(h, c, who, calls, run, end, false, [], mut asks, mut sessions)
         if !asks.is_empty() {
             let before = std.sys.Clock.now()
             let more = consult(h, page, c, who, asks, mut seat, mut sessions, done, bell)
@@ -218,20 +263,22 @@ fn converse(h: Hall, page: str, c: Catalog, who: Profile, mut child: std.sys.IoC
 }
 
 fn execute(h: Hall, page: str, c: Catalog, j: Job, mut sessions: Map<str, str>, done: std.sync.Channel<Done>, bell: std.sys.Waker) needs { Hands } {
-    let run = h.shelf.with { mut s => { s.next += 1; s.next } }
+    let run = j.run
     let seat = Seat { run, here: true, fd: j.fd, serial: j.serial, id: j.id.clone() }
     let cmd = std.sys.argv_command(["${h.bin}/magma-run"])
     // No environment: nothing of the server's is in reach.
     cmd.env = .Some([])
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { _ => return reply(h, mut seat, failed("the runner does not start"), done, bell) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { _ => { reply(h, mut seat, failed("the runner does not start"), done, bell); let _ = h.shelf.with { mut s => s.forget(run) }; return } }
     let result = converse(h, page, c, j.who, mut child, j.code, mut seat, mut sessions, done, bell)
     std.sys.IoChild.abort(move child)
+    h.shelf.with { mut s => s.finish(run) }
+    bell.wake()
     if !result.is_empty() { reply(h, mut seat, result, done, bell) }
     let late: Option<Target> = h.shelf.with { mut s => s.forget(run) }
     if late is .Some(x) {
         let _ = done.try_send(Done { fd: x.fd, serial: x.serial, body: "{\"jsonrpc\":\"2.0\",\"id\":${x.id},\"result\":${failed("this run has ended, and its result was given already")}}" })
-        bell.wake()
     }
+    bell.wake()
 }
 
 pub fn work(h: Hall, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, bell: std.sys.Waker) needs { Hands } {
