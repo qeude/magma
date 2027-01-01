@@ -2,7 +2,7 @@
 FROM debian:12-slim AS build
 ARG BLOOD=0.0.30 QUICKJS=2026-06-04
 ARG BLOOD_x86_64=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab BLOOD_aarch64=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 QUICKJS_SUM=b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl clang-19 lld-19 make gcc libc6-dev libcurl4-openssl-dev python3 unzip xz-utils >/dev/null \
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git clang-19 lld-19 make gcc libc6-dev libcurl4-openssl-dev python3 unzip xz-utils >/dev/null \
  && ln -s /usr/bin/clang-19 /usr/local/bin/clang && ln -s /usr/bin/ld.lld-19 /usr/local/bin/ld.lld
 WORKDIR /tools
 RUN m=$(uname -m); case $m in x86_64) a=x86_64 s=$BLOOD_x86_64;; *) a=arm64 s=$BLOOD_aarch64;; esac \

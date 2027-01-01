@@ -1,0 +1,270 @@
+/// Who may use the web page, and what it does for them.
+namespace magma
+
+const ROUNDS: u32 = 600000
+const STAY: i64 = 2592000   // seconds a browser stays signed in
+
+@derive(std.Json)
+pub struct Pass { hash: str, until: i64 }
+/// DIR/admin.json. `hash`: PBKDF2-SHA-256 of the password, "" until one is chosen.
+@derive(std.Json)
+pub struct Lockbox { salt: str = "", hash: str = "", passes: Vec<Pass> = [] }
+/// `code`: what the first visitor must show, from DIR/setup-code. `trips`: the sign-ins that wait for the user to come back.
+pub struct Admin { box: Lockbox, code: str = "", tries: u64 = 0, shut: i64 = 0, trips: Map<str, Trip> }
+
+fn sha(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s))[..].to_vec()) }
+fn same(a: str, b: str) -> bool { std.crypto.ct_eq(std.bytes.of_str(a), std.bytes.of_str(b)) }
+fn stretch(password: str, salt: str) -> str { std.enc.hex_str(std.crypto.pbkdf2_hmac_sha256(std.bytes.of_str(password), std.bytes.of_str(salt), ROUNDS, 32) catch { _ => return "" }) }
+
+pub fn open_admin(dir: str) -> Admin needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad } {
+    let file = "$dir/admin.json"
+    let box = if std.sys.Fs.exists(file)? { std.json.decode<Lockbox>(std.sys.Fs.read_text(file)?)? } else { Lockbox {} }
+    let a = Admin { box, trips: Map.new() }
+    if a.box.hash.is_empty() {
+        let kept = "$dir/setup-code"
+        if !std.sys.Fs.exists(kept)? { save_private(kept, "${std.enc.hex_str(std.sys.Random.bytes(8)?)}\n")? }
+        a.code = std.sys.Fs.read_text(kept)?.trim()
+    }
+    a
+}
+
+// ---- small things ----
+
+fn page_of(b: Book) -> str { if b.settings.url.is_empty() { "http://127.0.0.1:${b.settings.port}/" } else if b.settings.url.ends_with("/") { b.settings.url.clone() } else { "${b.settings.url}/" } }
+fn go(where: str) -> Reply { Reply { status: "303 See Other", heads: "Location: $where\r\n" } }
+fn bad(why: str) -> Reply { Reply { status: "400 Bad Request", body: sorry(why) } }
+fn cookie(head: str) -> str { for c in header(head, "cookie").split(";") { let w = c.trim(); if w.starts_with("magma=") { return w[6..].clone() } }; "" }
+
+/// A form sent by this very page: the browser says where it comes from.
+fn ours(r: Request) -> bool {
+    let from = header(r.head, "origin")
+    let host = header(r.head, "host")
+    !host.is_empty() && (from == "https://$host" || from == "http://$host")
+}
+
+fn signed_in(a: Admin, head: str, now: i64) -> bool {
+    let c = cookie(head)
+    if c.is_empty() { return false }
+    let mine = sha(c)
+    a.box.passes.any({ p => p.until > now && same(p.hash, mine) })
+}
+
+/// Lets a browser in: the cookie to send.
+fn admit(h: Hall, mut a: Admin, b: Book) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let now = today()
+    let key = std.enc.hex_str(std.sys.Random.bytes(32) catch { _ => return bad("no random number could be had") })
+    a.box.passes.retain({ p => p.until > now })
+    a.box.passes.push(Pass { hash: sha(key), until: now + STAY })
+    a.tries = 0
+    save_private("${h.dir}/admin.json", std.json.encode(a.box)) catch { _ => return bad("admin.json could not be written") }
+    Reply { status: "303 See Other", heads: "Location: /\r\nSet-Cookie: magma=$key; Path=/; HttpOnly; SameSite=Lax; Max-Age=$STAY${if page_of(b).starts_with("https") { "; Secure" } else { "" }}\r\n" }
+}
+
+fn enter(h: Hall, b: Book, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let given = f.get("password") ?? ""
+    let now = today()
+    // The stretching takes a while: done before the lock, which the other pages need.
+    let (salt, wait) = h.desk.with { mut a => (a.box.salt.clone(), a.shut > now) }
+    if wait { return Reply { status: "429 Too Many Requests", body: login_page(false, "Too many wrong tries. Wait a minute.") } }
+    if !salt.is_empty() {
+        let mine = stretch(given, salt)
+        return h.desk.with { mut a =>
+            if !a.box.hash.is_empty() && same(a.box.hash, mine) { admit(h, mut a, b) } else {
+                a.tries += 1
+                if a.tries >= 5 { a.tries = 0; a.shut = now + 60 }
+                Reply { status: "403 Forbidden", body: login_page(false, "Wrong password.") }
+            }
+        }
+    }
+    if given.len() < 10 { return Reply { status: "400 Bad Request", body: login_page(true, "Choose a password of at least 10 characters.") } }
+    let fresh = std.enc.hex_str(std.sys.Random.bytes(16) catch { _ => return bad("no random number could be had") })
+    let mine = stretch(given, fresh)
+    let code = (f.get("code") ?? "").trim()
+    h.desk.with { mut a =>
+        if a.code.is_empty() || !same(a.code, code) {
+            a.tries += 1
+            if a.tries >= 5 { a.tries = 0; a.shut = now + 60 }
+            Reply { status: "403 Forbidden", body: login_page(a.box.hash.is_empty(), "Wrong setup code.") }
+        } else {
+            a.box.salt = fresh.clone()
+            a.box.hash = mine.clone()
+            a.code = ""
+            std.sys.Fs.remove("${h.dir}/setup-code") ?? ()
+            admit(h, mut a, b)
+        }
+    }
+}
+
+/// Changes the settings as they are on the disk now, and opens the new book. What went wrong, "" when nothing did.
+fn change(h: Hall, what: str, with: |mut Settings| -> str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let why = h.desk.with { mut _a =>
+        try {
+            let set = std.json.decode<Settings>(std.sys.Fs.read_text("${h.dir}/settings.json")?)?
+            let no = with(mut set)
+            if no.is_empty() { save_private("${h.dir}/settings.json", std.json.encode(set))? }
+            no
+        } catch { _ => "settings.json could not be read or written" }
+    }
+    if why.is_empty() {
+        if !h.reopen() { return "the new settings could not be read" }
+        write_notes(h, [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }])
+    }
+    why
+}
+
+fn fine_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 40 { return false }
+    for c in std.bytes.of_str(s) { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false } }
+    !(std.bytes.of_str(s)[0] >= '0' && std.bytes.of_str(s)[0] <= '9')
+}
+/// Whether a text holds a line end or another control character.
+fn odd(s: str) -> bool { for c in std.bytes.of_str(s) { if c < 32 || c == 127 { return true } }; false }
+fn lines_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.lines() { let w = l.trim(); if !w.is_empty() && !out.contains(w) { out.push(w.clone()) } }
+    out
+}
+fn source_of(b: Book, name: str) -> Option<Source> { for s in b.settings.sources { if s.name == name { return .Some(s.clone()) } }; .None }
+
+/// The user's word on calls that wait.
+fn judge(h: Hall, ids: Vec<str>, yes: bool) -> u64 { h.shelf.with { mut s =>
+    let n: u64 = 0
+    for id in ids { if s.held.lookup(id) is .Some(x) { if x.said is .Waits { let y = x.clone(); y.said = if yes { .Yes } else { .No }; s.held.insert(id.clone(), y); n += 1 } } }
+    n
+} }
+
+// ---- what the page is asked ----
+
+/// The answer to a browser. `again`: whether the sources must be asked for their tools.
+pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out, std.sys.Random } {
+    if r.path == "/style.css" { return Reply { status: "200 OK", kind: "text/css", heads: "Cache-Control: max-age=300\r\n", body: STYLE.clone() } }
+    if r.path == "/icon.svg" { return Reply { status: "200 OK", kind: "image/svg+xml", heads: "Cache-Control: max-age=86400\r\n", body: ICON.clone() } }
+    let now = today()
+    let post = r.method == "POST"
+    if !post && r.method != "GET" { return Reply { status: "405 Method Not Allowed", body: sorry("This address takes GET and POST.") } }
+    if post && !ours(r) { return Reply { status: "403 Forbidden", body: sorry("This form was not sent from this page.") } }
+    let (inside, new) = h.desk.with { mut a => (signed_in(a, r.head, now), a.box.hash.is_empty()) }
+    let f = if post { web.Form.from_urlencoded(r.body) } else { web.Form.from_urlencoded(r.query) }
+    if r.path == "/login" && post { return enter(h, b, f) }
+    if !inside { return Reply { status: if r.path == "/login" || r.path == "/" { "200 OK" } else { "401 Unauthorized" }, body: login_page(new, "") } }
+    if post { return act(h, b, r.path, f, mut again) }
+    let name = r.path[std.num.min(r.path.len(), 9)..].clone()
+    match r.path {
+        "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "Refresh: 60\r\n" }, body: waiting_page(b, w, last_notes(h.dir, 400), now) } },
+        "/sources" => Reply { status: "200 OK", body: sources_page(b, now, "") },
+        "/clients" => Reply { status: "200 OK", body: clients_page(b, "") },
+        "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, 300), now) },
+        "/api/oauth/callback" => come_back(h, b, f, mut again),
+        _ => {
+            if r.path.starts_with("/sources/") { if source_of(b, name) is .Some(s) { return Reply { status: "200 OK", body: source_page(b, s, now, "", false) } } }
+            if r.path.starts_with("/clients/") { for p in b.settings.profiles { if p.name == name { return Reply { status: "200 OK", body: client_page(p, "", "") } } } }
+            Reply { status: "404 Not Found", body: nothing_here() }
+        },
+    }
+}
+
+fn come_back(h: Hall, b: Book, f: web.Form, mut again: bool) -> Reply needs { Out } {
+    let state = f.get("state") ?? ""
+    let now = today()
+    let t: Option<Trip> = h.desk.with { mut a => a.trips.remove(state) }
+    let .Some(trip) = t else { return bad("This sign-in is not known, or was used already. Start it again from the source's page.") }
+    let .Some(s) = source_of(b, trip.source) else { return bad("This source is gone.") }
+    let said = f.get("error") ?? ""
+    let from = f.get("iss") ?? ""
+    let why = if now - trip.at > 900 { "The sign-in took more than 15 minutes: start it again." }
+        else if !said.is_empty() { "The sign-in was refused: ${f.get("error_description") ?? said}" }
+        else if !from.is_empty() && from != trip.issuer { "The answer comes from another sign-in server: nothing was kept." }
+        else { end_sign(h, trip, f.get("code") ?? "") }
+    if !why.is_empty() { return Reply { status: "400 Bad Request", body: source_page(b, s, now, why, false) } }
+    let name = trip.source.clone()
+    let no = change(h, "sources/$name: signed in", { mut set => for i in 0..set.sources.len() { if set.sources[i].name == name { set.sources[i].oauth = true } }; "" })
+    if !no.is_empty() { return bad(no) }
+    again = true
+    go("/sources/$name")
+}
+
+fn new_key(h: Hall, name: str, fresh: bool) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let key = std.enc.hex_str(std.sys.Random.bytes(24) catch { _ => return bad("no random number could be had") })
+    let hash = sha(key)
+    let why = change(h, "clients/$name: new key", { mut set =>
+        let at = set.profiles.find_index { p => p.name == name }
+        if fresh && at is .Some(_) { "There is already a client named $name." }
+        else if at is .Some(i) { set.profiles[i].key = hash.clone(); "" }
+        else if fresh { set.profiles.push(Profile { name: name.clone(), key: hash.clone(), allow: ["*"], approval: "page" }); "" }
+        else { "There is no client named $name." }
+    })
+    let book = h.book()
+    let out = book.with { b =>
+        let found: Option<Profile> = .None
+        for p in b.settings.profiles { if p.name == name { found = .Some(p.clone()) } }
+        if !why.is_empty() { Reply { status: "400 Bad Request", body: clients_page(b, why) } }
+        else if found is .Some(p) { Reply { status: "200 OK", body: client_page(p, "", "${page_of(b)}mcp\n$key") } }
+        else { bad("the client could not be read again") }
+    }
+    std.sync.Shared.release(move book)
+    out
+}
+
+fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs { Out, std.sys.Random } {
+    let name = (f.get("name") ?? "").trim()
+    let now = today()
+    match path {
+        "/answer" => { let _ = judge(h, f.all("id"), f.get("say") == .Some("yes")); go("/") },
+        "/logout" => { h.desk.with { mut a => { a.box.passes = []; save_private("${h.dir}/admin.json", std.json.encode(a.box)) ?? () } }; go("/login") },
+        "/sources/refresh" => { again = true; go("/sources") },
+        "/sources/add" => {
+            let url = (f.get("url") ?? "").trim()
+            let head = (f.get("header") ?? "").trim()
+            let value = (f.get("value") ?? "").trim()
+            let why = if !fine_name(name) { "A name has small letters, digits and _ only, and starts with a letter." }
+                else if !url.starts_with("https://") && !url.starts_with("http://") || url.contains(" ") || odd(url) { "The address must start with https:// or http://." }
+                else if head.contains(":") || head.contains(" ") || odd(head) || odd(value) || head.is_empty() != value.is_empty() { "Give both the name of the header and its value, or neither." }
+                else { change(h, "sources/$name: added", { mut set =>
+                    if set.sources.any({ s => s.name == name }) { "There is already a source named $name." } else {
+                        set.sources.push(Source { name: name.clone(), connection: "main", url: url.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
+                        ""
+                    } }) }
+            if !why.is_empty() { return Reply { status: "400 Bad Request", body: sources_page(b, now, why) } }
+            again = true
+            go("/sources/$name")
+        },
+        "/sources/remove" => {
+            let why = change(h, "sources/$name: removed", { mut set => { set.sources.retain({ s => s.name != name }); "" } })
+            if !why.is_empty() { return bad(why) }
+            // Its token goes too: a source of the same name must not get it.
+            if fine_name(name) { std.sys.Fs.remove("${h.dir}/tokens/$name.json") ?? (); std.sys.Fs.remove("${h.dir}/tokens/$name.lock") ?? () }
+            again = true
+            go("/sources")
+        },
+        "/sources/sign-in" => {
+            let .Some(s) = source_of(b, name) else { return bad("There is no such source.") }
+            match begin_sign(h.door, h.dir, s, page_of(b), (f.get("client") ?? "").trim(), (f.get("secret") ?? "").trim(), (f.get("scope") ?? "").trim(), now) {
+                .Open { url, state, trip } => {
+                    h.desk.with { mut a =>
+                        for k in a.trips.keys() { if a.trips.lookup(k) is .Some(t) { if now - t.at > 900 { let _ = a.trips.remove(k) } } }
+                        a.trips.insert(state.clone(), trip.clone())
+                    }
+                    Reply { status: "200 OK", body: leave_page(s.name, url) }
+                },
+                .NeedsClient { why } => Reply { status: "200 OK", body: source_page(b, s, now, why, true) },
+                .Shut { why } => Reply { status: "400 Bad Request", body: source_page(b, s, now, why, false) },
+            }
+        },
+        "/clients/add" => if fine_name(name) { new_key(h, name, true) } else { Reply { status: "400 Bad Request", body: clients_page(b, "A name has small letters, digits and _ only, and starts with a letter.") } },
+        "/clients/key" => new_key(h, name, false),
+        "/clients/save" => {
+            let why = change(h, "clients/$name: rights", { mut set =>
+                let .Some(i) = set.profiles.find_index({ p => p.name == name }) else { return "There is no client named $name." }
+                set.profiles[i].allow = lines_of(f.get("allow") ?? "")
+                set.profiles[i].risky = lines_of(f.get("risky") ?? "")
+                set.profiles[i].ask = lines_of(f.get("ask") ?? "")
+                set.profiles[i].deny = lines_of(f.get("deny") ?? "")
+                set.profiles[i].approval = if f.get("approval") == .Some("agent") { "agent" } else { "page" }
+                ""
+            })
+            if why.is_empty() { go("/clients/$name") } else { bad(why) }
+        },
+        "/clients/remove" => { let why = change(h, "clients/$name: removed", { mut set => { set.profiles.retain({ p => p.name != name }); "" } }); if why.is_empty() { go("/clients") } else { bad(why) } },
+        _ => Reply { status: "404 Not Found", body: nothing_here() },
+    }
+}

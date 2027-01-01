@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds the three helpers in C. Needs libquickjs, libcurl, clang, and bun for the part that removes TypeScript's types.
+# Builds the three helpers in C. Needs libquickjs, libcurl, clang, python3, and bun for the part that removes TypeScript's types.
 set -eu
-cd "$(dirname "$0")"; B=../build/runner; mkdir -p $B
+cd "$(dirname "$0")"; python3 look.py; B=../build/runner; mkdir -p $B
 [ -d node_modules/sucrase ] || bun install --silent --frozen-lockfile
 bun build strip.js --minify --format=iife --outfile=$B/strip.js >/dev/null
 qjsc -s -s -c -N prelude -o $B/prelude.h prelude.js

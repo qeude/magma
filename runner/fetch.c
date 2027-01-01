@@ -35,6 +35,9 @@ static size_t on_body(char *s, size_t a, size_t n, void *o) { Trip *t = o; n *= 
 static size_t on_head(char *s, size_t a, size_t n, void *o) {
   Trip *t = o; n *= a; static const char k[] = "mcp-session-id:"; size_t m = sizeof k - 1;
   if (n > m && !strncasecmp(s, k, m)) { while (m < n && s[m] == ' ') m++; size_t e = n; while (e > m && (s[e-1] == '\r' || s[e-1] == '\n')) e--; if (e - m < sizeof t->session) { memcpy(t->session, s + m, e - m); t->session[e - m] = 0; } }
+  // A source that wants a sign-in says where it is described: given in place of the session, which it then has not.
+  static const char w[] = "www-authenticate:", r[] = "resource_metadata=\"";
+  if (n > sizeof w - 1 && !strncasecmp(s, w, sizeof w - 1)) { char *at = memmem(s, n, r, sizeof r - 1), *e; if (at && (at += sizeof r - 1, e = memchr(at, '"', s + n - at)) && (size_t)(e - at) < sizeof t->session) { memcpy(t->session, at, e - at); t->session[e - at] = 0; } }
   return n;
 }
 static void leave(Peer *p) { close(p->fd); free(p->in.p); memset(p, 0, sizeof *p); p->fd = -1; }

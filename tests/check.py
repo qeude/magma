@@ -1,7 +1,8 @@
 """Starts a server on a pretend source, and checks what an agent can and cannot do. python3 tests/check.py"""
-import concurrent.futures as cf, hashlib, http.client, json, os, pathlib, signal, socket, subprocess, sys, tempfile, time
-root = pathlib.Path(__file__).resolve().parent.parent; d = tempfile.mkdtemp(); SP, P = 4801, 4802; KEY = "test-key"
-pathlib.Path(d, "settings.json").write_text(json.dumps({"port": P, "profiles": [{"name": "all", "key": hashlib.sha256(KEY.encode()).hexdigest(), "allow": ["*"], "risky": ["fake.user.one.drop", "web.*"], "ask": ["fake.user.one.tool_8", "fake.user.one.echo?to"], "deny": ["fake.user.one.tool_9*", "fake.user.one.echo?guests"]}, {"name": "few", "key": hashlib.sha256(b"few").hexdigest(), "allow": ["fake.user.one.echo", "fake.user.one.tool_1*", "web.*"]}],
+import concurrent.futures as cf, hashlib, html, http.client, json, os, pathlib, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
+root = pathlib.Path(__file__).resolve().parent.parent; d = tempfile.mkdtemp(); KEY = "test-key"
+free = [socket.socket() for _ in range(2)]; [x.bind(("127.0.0.1", 0)) for x in free]; SP, P = [x.getsockname()[1] for x in free]; [x.close() for x in free]
+pathlib.Path(d, "settings.json").write_text(json.dumps({"port": P, "profiles": [{"name": "all", "key": hashlib.sha256(KEY.encode()).hexdigest(), "allow": ["*"], "risky": ["fake.user.one.drop", "web.*"], "ask": ["fake.user.one.tool_8", "fake.user.one.echo?to"], "deny": ["fake.user.one.tool_9*", "fake.user.one.echo?guests"]}, {"name": "few", "key": hashlib.sha256(b"few").hexdigest(), "allow": ["fake.user.one.echo", "fake.user.one.tool_1*", "web.*"]}, {"name": "page", "key": hashlib.sha256(b"page").hexdigest(), "allow": ["fake.*"], "approval": "page"}],
   "sources": [{"name": "fake", "connection": "user.one", "url": f"http://127.0.0.1:{SP}/mcp"}, {"name": "near", "connection": "org.one", "command": ["python3", str(root / "tests/local.py")], "env": ["A=b", "PATH=/usr/bin"]},
               {"name": "web", "connection": "user.one", "url": f"http://127.0.0.1:{SP}/rest", "rest": True, "oauth": True}, {"name": "gone", "connection": "user.one", "url": "http://127.0.0.1:1/mcp"}]}))
 os.makedirs(f"{d}/tokens"); os.makedirs(f"{d}/rest")
@@ -19,6 +20,14 @@ def until(f):
         if f(): return True
         time.sleep(.1)
 def resume(ids, action="accept", **k): s, b = rpc({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "resume", "arguments": {"ids": ids, "action": action}}}, **k); m = json.loads(b); return m.get("result", {}).get("structuredContent") or m
+jar = ""
+def web(path, form=None, **heads):
+    """A request of a browser: status, page, headers."""
+    global jar
+    c = http.client.HTTPConnection("127.0.0.1", P, timeout=60); h = {"Cookie": jar, **({"Origin": f"http://127.0.0.1:{P}", "Content-Type": "application/x-www-form-urlencoded"} if form is not None else {}), **heads}
+    c.request("GET" if form is None else "POST", path, None if form is None else urllib.parse.urlencode(form, doseq=True), h); r = c.getresponse(); b = r.read().decode()
+    if r.getheader("Set-Cookie"): jar = r.getheader("Set-Cookie").split(";")[0]
+    return r.status, b, r.headers
 bad = 0
 def check(name, ok, got=""):
     global bad; bad += not ok; print("ok  " if ok else "FAIL", name, "" if ok else str(got)[:300], flush=True)
@@ -88,6 +97,32 @@ try:
     c = http.client.HTTPConnection("127.0.0.1", P); ts = []
     for _ in range(1000): t = time.perf_counter(); rpc({"id": 1, "method": "tools/call", "params": {"name": "execute", "arguments": {"code": "return 1"}}}, c=c); ts.append(time.perf_counter() - t)
     ts.sort(); print(f"execute: median {ts[500]*1000:.1f} ms, 99th {ts[990]*1000:.1f} ms")
+    # The web page.
+    s, b, h = web("/"); check("page: nothing before the setup but its form", s == 200 and "Setup code" in b and "fake" not in b and web("/sources")[0] == 401 and web("/journal")[0] == 401)
+    check("page: no script, no frame", "script" not in b and "default-src 'none'" in h["Content-Security-Policy"] and "frame-ancestors 'none'" in h["Content-Security-Policy"])
+    code = open(f"{d}/setup-code").read().strip(); W = "correct horse battery"
+    check("page: a wrong code, a short password", web("/login", {"code": "x", "password": W})[0] == 403 and web("/login", {"code": code, "password": "short"})[0] == 400 and not jar)
+    s, b, h = web("/login", {"code": code, "password": W}); check("page: the setup", s == 303 and "HttpOnly" in h["Set-Cookie"] and "SameSite=Lax" in h["Set-Cookie"] and not os.path.exists(f"{d}/setup-code") and web("/")[0] == 200 and "Nothing waits" in web("/")[1], (s, b))
+    a = json.load(open(f"{d}/admin.json")); check("page: neither password nor cookie is kept", W not in str(a) and jar[6:] not in str(a) and os.stat(f"{d}/admin.json").st_mode & 0o777 == 0o600)
+    check("page: a form from elsewhere is refused", web("/sources/remove", {"name": "fake"}, Origin="https://evil.example")[0] == 403 and web("/sources/remove", {"name": "fake"}, Origin="null")[0] == 403 and health()["sources"] == 4)
+    mine = jar; jar = "magma=" + "0" * 64; check("page: a made-up cookie", web("/sources")[0] == 401 and web("/answer", {"id": "x", "say": "yes"})[0] == 401); jar = mine
+    r = run(f"const a = await {F}wipe({{deep:{{to:['x@y.z', '<b>&\\u202e']}}, raw:'SGVsbG8gQm9i'}}); return [a.ok, (await {F}echo({{}})).ok]", key="page"); i = r["waiting"][0]["id"]; b = web("/")[1]
+    check("page: a waiting call is shown whole", all(x in b for x in ["fake.user.one.wipe", "deep.to[0]", "x@y.z", "&lt;b&gt;&amp;⟨U+202E⟩", "Hello Bob"]) and f"127.0.0.1:{P}" in r["next"], b[-3000:])
+    got = []; w = threading.Thread(target=lambda: got.append(resume([i], key="page"))); w.start(); time.sleep(.6); check("page: the agent's yes is no approval", not got and i in web("/")[1])
+    s = web("/answer", {"id": i, "say": "yes"})[0]; w.join(10); check("page: the user's yes, and the code goes on", s == 303 and got and got[0].get("result") == [True, True] and i not in web("/")[1], got)
+    r = [run(f"return (await {F}wipe({{n:{n}}})).error?.code", key="page") for n in (1, 2)]; I = [x["waiting"][0]["id"] for x in r]; web("/answer", {"id": I, "say": "no"}); check("page: several answered at once, before the agent comes back", [resume([i], key="page").get("result") for i in I] == ["declined"] * 2)
+    s, b, _ = web("/clients/add", {"name": "fresh"}); k = re.search(r"Bearer ([0-9a-f]{48})", b); check("page: a new client works at once, and asks on the page", s == 200 and k and run("return 1", key=k[1]).get("result") == 1 and "only the user can approve" in run(f"await {F}wipe({{}})", key=k[1]).get("next", ""), b[-500:])
+    web("/clients/save", {"name": "fresh", "allow": "fake.user.one.echo\r\n", "approval": "page"}); n = run("return (await tools.search({query:''})).total", key=k[1]).get("result"); web("/clients/remove", {"name": "fresh"}); check("page: its rights, then its removal", n == 1 and rpc({}, key=k[1])[0] == 401, n)
+    check("page: bad names and addresses", web("/clients/add", {"name": "../x"})[0] == 400 and web("/clients/add", {"name": "all"})[0] == 400 and web("/sources/add", {"name": "a b", "url": "http://x"})[0] == 400 and web("/sources/add", {"name": "ok", "url": "file:///etc/passwd"})[0] == 400 and web("/sources/add", {"name": "ok", "url": "http://x", "header": "A", "value": "b\r\nC: d"})[0] == 400)
+    s = web("/sources/add", {"name": "locked", "url": f"http://127.0.0.1:{SP}/locked"})[0]; check("page: a source that asks to sign in", s == 303 and until(lambda: health()["sources"] == 5 and health()["failing"] == 2) and "Sign in" in web("/sources/locked")[1], health())
+    s, b, _ = web("/sources/sign-in", {"name": "locked"}); u = html.unescape(re.search(r'href="(http://127.0.0.1:%d/authorize[^"]+)"' % SP, b)[1]); c = http.client.HTTPConnection("127.0.0.1", SP); c.request("GET", u[u.index("/authorize"):]); back = c.getresponse().getheader("Location"); back = back[back.index("/api/"):]
+    check("page: a sign-in with another state", web(back.replace("state=", "state=x"))[0] == 400)
+    s, b, h = web(back); t = json.load(open(f"{d}/tokens/locked.json")); check("page: signed in, and its tools are there", s == 303 and t["access"] == "inside" and t["refresh"] == "r" and os.stat(f"{d}/tokens/locked.json").st_mode & 0o777 == 0o600 and until(lambda: health()["failing"] == 1) and run("return (await tools.locked.main.echo({a:1})).ok").get("result") is True, (s, b[-400:], health()))
+    check("page: a sign-in serves once", web(back)[0] == 400)
+    web("/sources/remove", {"name": "locked"}); check("page: a source removed, with its token", until(lambda: health()["sources"] == 4) and not os.path.exists(f"{d}/tokens/locked.json"), health())
+    check("page: each screen", all(web(x)[0] == 200 for x in ("/", "/sources", "/sources/fake", "/clients", "/clients/all", "/journal", "/style.css", "/icon.svg")) and web("/nothing")[0] == 404)
+    old = jar; web("/logout", {}); check("page: signed out", web("/sources", Cookie=old)[0] == 401); jar = ""
+    s = [web("/login", {"password": "wrong wrong"})[0] for _ in range(5)] + [web("/login", {"password": W})[0]]; check("page: five wrong passwords, then a minute's wait", s == [403] * 5 + [429] and not jar, s)
     J = [json.loads(l) for l in open(f"{d}/journal.jsonl")]; has = lambda **k: any(all(j.get(a) == b for a, b in k.items()) for j in J)
     check("the journal: who, what, how, and no argument", has(client="all", what="fake.user.one.wipe", how="approved") and has(what="fake.user.one.wipe", how="done") and has(client="few", what="web.user.one.item.add", how="waiting") and has(what="fake.user.one.tool_9", how="forbidden") and has(how="failed", what="fake.user.one.broken") and not any("args" in j for j in J), J[:3])
     h = health(); check("health: a source is missing", h["ok"] is False and h["failing"] == 1 and h["sources"] == 4, h)

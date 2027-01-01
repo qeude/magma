@@ -132,7 +132,7 @@ fn rest(s: Source, token: str, route: str, args: std.json.Value) -> Letter fails
     Letter { method: r.method, url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
 }
 
-fn escape(s: str) -> str {
+pub fn escape(s: str) -> str {
     let out = std.bytes.Bytes.new()
     for c in std.bytes.of_str(s) {
         if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~' { out.push_byte(c) }
@@ -155,7 +155,7 @@ fn read_rest(s: Source, h: Heard) -> Said {
 
 /// DIR/tokens/SOURCE.json. `expires`: seconds since 1970. Without `refresh` the token is used as it is, until it no longer works.
 @derive(std.Json)
-pub struct Token { access: str, expires: i64, refresh: str, url: str, client: str, secret: str }
+pub struct Token { access: str, expires: i64, refresh: str, url: str, client: str, secret: str, redirect: str = "", resource: str = "", scope: str = "" }
 
 fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
 
@@ -174,7 +174,7 @@ fn renewed(door: str, dir: str, s: Source) -> str needs { Out } {
     let file = "$dir/tokens/${s.name}.json"
     let t = std.json.decode<Token>(std.sys.Fs.read_text(file) catch { _ => return "" }) catch { _ => return "" }
     if t.expires > now() + 60 || t.refresh.is_empty() { return t.access }
-    let form = "grant_type=refresh_token&refresh_token=${escape(t.refresh)}&client_id=${escape(t.client)}${if t.secret.is_empty() { "" } else { "&client_secret=${escape(t.secret)}" }}"
+    let form = "grant_type=refresh_token&refresh_token=${escape(t.refresh)}&client_id=${escape(t.client)}${if t.secret.is_empty() { "" } else { "&client_secret=${escape(t.secret)}" }}${if t.resource.is_empty() { "" } else { "&resource=${escape(t.resource)}" }}"
     let h = carry(door, [Letter { method: "POST", url: t.url.clone(), heads: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"], body: form }])[0].clone()
     let v: std.json.Value = std.json.Value.parse(h.body) catch { _ => .Null }
     let access = words(v, "access_token")
@@ -182,8 +182,18 @@ fn renewed(door: str, dir: str, s: Source) -> str needs { Out } {
     t.access = access.clone()
     t.expires = now() + (member(v, "expires_in").as_i64() ?? 3600)
     if !words(v, "refresh_token").is_empty() { t.refresh = words(v, "refresh_token") }
-    std.sys.Fs.write_durable(file, std.bytes.of_str(std.json.encode(t)), .Stable) ?? ()
+    save_private(file, std.json.encode(t)) ?? ()
     access
+}
+
+/// Replaces a file that only this user may read, all at once.
+pub fn save_private(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fresh = "$file.new"
+    if std.sys.Fs.exists(fresh)? { std.sys.Fs.remove(fresh)? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(fresh), .CreateNew, 384)?   // 0600
+    let good = try { std.sys.Fs.write_all(fd, std.bytes.of_str(text))?; std.sys.Fs.sync(fd, .Stable)?; true } catch { _ => false }
+    std.sys.Fs.close_quiet(move fd)
+    if good { std.sys.Fs.rename(fresh, file)? }
 }
 
 // ---- asking ----

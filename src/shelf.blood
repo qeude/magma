@@ -9,7 +9,7 @@ pub enum Word { Waits, Yes, No }
 /// A call kept as it was asked.
 pub struct Held { run: u64, who: str, client: str, path: str, args: str, since: i64, said: Word = .Waits }
 /// Where the next answer of a paused run goes: the request that asked for it.
-pub struct Target { fd: i32, serial: u64, id: str }
+pub struct Target { fd: i32, serial: u64, id: str, at: u64 }
 pub struct Shelf { held: Map<str, Held>, back: Map<u64, Target>, pins: Map<str, u64>, next: u64 = 1 }
 
 /// Keeps the calls of a run that pauses. Their ids, in order; none when too many wait.
