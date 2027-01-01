@@ -8,7 +8,7 @@ fn frame(here: str, body: (mut web.View<()>) -> ()) -> str {
             v.el("header", class: "bar") { v =>
                 v.link("/", class: "brand") { v => { v.el("img") { v => { v.attr("src", "/icon.svg"); v.attr("alt", "") } }; say(mut v, "Magma") } }
                 v.nav(label: "Sections") { v =>
-                    for l in [("/", "Approvals"), ("/sources", "Sources"), ("/clients", "Clients"), ("/pages", "Pages"), ("/journal", "Journal")][..].to_vec() {
+                    for l in [("/", "Approvals"), ("/sources", "Sources"), ("/profiles", "Profiles"), ("/pages", "Pages"), ("/journal", "Journal")][..].to_vec() {
                         let (to, name) = l
                         v.link(to) { v => { if to == here { v.attr("aria-current", "page") }; say(mut v, name) } }
                     }
@@ -152,7 +152,7 @@ fn by_parts(mut v: web.View<()>, path: str) {
 
 fn table_of(mut v: web.View<()>, all: Vec<Note>, now: i64) {
     v.div(class: "scroll") { v => v.table { v =>
-        v.thead { v => v.tr { v => for t in ["Tool", "Client", "Result", "Took", "When"][..].to_vec() { v.th(class: if t == "Took" { "n wide" } else if t == "Client" { "wide" } else { "" }) { v => say(mut v, t) } } } }
+        v.thead { v => v.tr { v => for t in ["Tool", "Profile", "Result", "Took", "When"][..].to_vec() { v.th(class: if t == "Took" { "n wide" } else if t == "Profile" { "wide" } else { "" }) { v => say(mut v, t) } } } }
         v.tbody { v => for x in all { v.tr { v =>
             v.td(class: "path") { v => { v.code { v => by_parts(mut v, x.what) }; if !x.why.is_empty() { v.span(class: "why") { v => say(mut v, x.why) } } } }
             v.td(class: "wide") { v => say(mut v, x.client) }
@@ -261,7 +261,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
             if tools.is_empty() { v.p(class: "sub") { v => say(mut v, "They appear here once the source has answered.") } }
             v.ul(class: "tools") { v => for t in tools { v.li { v => { v.code { v => say(mut v, t.name) }; if t.risky { v.span(class: "warn") { v => say(mut v, "  asks first") } }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
         }
-        v.details(class: "panel") { v => { v.summary { v => say(mut v, "Remove this source") }; post(mut v, "/sources/remove", "acts") { v => { hidden(mut v, "name", s.name); send(mut v, "Remove ${s.name} and its key", "danger"); v.span(class: "hint") { v => say(mut v, "Clients lose its tools at once.") } } } } }
+        v.details(class: "panel") { v => { v.summary { v => say(mut v, "Remove this source") }; post(mut v, "/sources/remove", "acts") { v => { hidden(mut v, "name", s.name); send(mut v, "Remove ${s.name} and its key", "danger"); v.span(class: "hint") { v => say(mut v, "Profiles lose its tools at once.") } } } } }
     }
 }
 
@@ -277,23 +277,23 @@ pub fn leave_page(name: str, url: str, token: str) -> str {
     }
 }
 
-// ---- clients ----
+// ---- profiles ----
 
-pub fn clients_page(b: Book, why: str) -> str {
-    frame("/clients") { v =>
-        title(mut v, "Clients", "Each agent, or group of agents, has its key and its rights.")
+pub fn profiles_page(b: Book, why: str) -> str {
+    frame("/profiles") { v =>
+        title(mut v, "Profiles", "Each agent, or group of agents, has its key and its rights.")
         note(mut v, why)
         if !b.settings.profiles.is_empty() { v.section(class: "panel") { v => v.div(class: "scroll") { v => v.table { v =>
-            v.thead { v => v.tr { v => { v.th { v => say(mut v, "Client") }; v.th { v => say(mut v, "May use") }; v.th { v => say(mut v, "You approve") } } } }
+            v.thead { v => v.tr { v => { v.th { v => say(mut v, "Profile") }; v.th { v => say(mut v, "May use") }; v.th { v => say(mut v, "You approve") } } } }
             v.tbody { v => for p in b.settings.profiles { v.tr { v =>
-                v.td { v => v.link("/clients/${p.name}") { v => say(mut v, p.name) } }
+                v.td { v => v.link("/profiles/${p.name}") { v => say(mut v, p.name) } }
                 v.td { v => say(mut v, if p.allow.contains("*") { "every source" } else { some(p.allow.len(), "rule", "rules") }) }
                 v.td { v => say(mut v, if p.approval == "page" { "on this page" } else { "through the agent" }) }
             } } }
         } } } }
         v.section(class: "panel") { v =>
-            v.h2 { v => say(mut v, "Add a client") }
-            post(mut v, "/clients/add", "fields") { v => { field(mut v, "Name", "name", "text", "Small letters, digits and _.", [("required", ""), ("maxlength", "40"), ("autocomplete", "off")]); v.div(class: "acts") { v => send(mut v, "Make its key", "first") } } }
+            v.h2 { v => say(mut v, "Add a profile") }
+            post(mut v, "/profiles/add", "fields") { v => { field(mut v, "Name", "name", "text", "Small letters, digits and _.", [("required", ""), ("maxlength", "40"), ("autocomplete", "off")]); v.div(class: "acts") { v => send(mut v, "Make its key", "first") } } }
         }
     }
 }
@@ -303,8 +303,8 @@ fn rules(mut v: web.View<()>, label: str, name: str, hint: str, all: Vec<str>) {
 }
 
 /// `key`: the address and the key just made, a line each, shown this once.
-pub fn client_page(p: Profile, why: str, key: str) -> str {
-    frame("/clients") { v =>
+pub fn profile_page(p: Profile, why: str, key: str) -> str {
+    frame("/profiles") { v =>
         title(mut v, p.name, "")
         note(mut v, why)
         if !key.is_empty() { v.section(class: "panel") { v =>
@@ -314,7 +314,7 @@ pub fn client_page(p: Profile, why: str, key: str) -> str {
             v.p(class: "sub") { v => say(mut v, "For Claude Code:") }
             v.code(class: "secret") { v => say(mut v, "claude mcp add --transport http magma ${l[0]} --header \"Authorization: Bearer ${l[1]}\"") }
         } }
-        v.section(class: "panel") { v => post(mut v, "/clients/save", "fields") { v =>
+        v.section(class: "panel") { v => post(mut v, "/profiles/save", "fields") { v =>
             hidden(mut v, "name", p.name)
             v.label(class: "field") { v =>
                 v.span { v => say(mut v, "Where you approve calls") }
@@ -331,8 +331,8 @@ pub fn client_page(p: Profile, why: str, key: str) -> str {
             v.div(class: "acts") { v => send(mut v, "Save", "first") }
         } }
         v.details(class: "panel") { v => { v.summary { v => say(mut v, "New key, or remove") }; v.div(class: "acts") { v => {
-            post(mut v, "/clients/key", "") { v => { hidden(mut v, "name", p.name); send(mut v, "Make a new key", "") } }
-            post(mut v, "/clients/remove", "") { v => { hidden(mut v, "name", p.name); send(mut v, "Remove ${p.name}", "danger") } }
+            post(mut v, "/profiles/key", "") { v => { hidden(mut v, "name", p.name); send(mut v, "Make a new key", "") } }
+            post(mut v, "/profiles/remove", "") { v => { hidden(mut v, "name", p.name); send(mut v, "Remove ${p.name}", "danger") } }
             v.span(class: "hint") { v => say(mut v, "The present key stops working at once.") }
         } } } }
     }

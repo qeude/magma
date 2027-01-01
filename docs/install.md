@@ -36,7 +36,7 @@ Everything is in one folder: the volume `magma`, seen as `/data` in the containe
 | `port` | 4790 unless you change it |
 | `url` | the address by which your browser reaches Magma, when something stands in front of it |
 | `sources` | [Sources](sources.md) |
-| `profiles` | [the clients](clients.md) |
+| `profiles` | [the profiles](profiles.md) |
 
 It holds keys, and must be readable by its user only. With Docker, take it out, edit it, and put it back:
 

@@ -16,7 +16,7 @@ fn keep_leaves(dir: str, all: Vec<Leaf>) needs { std.sys.Fs } fails { std.sys.Io
 fn wrong_leaf(why: str) -> str { "{\"ok\":false,\"error\":{\"code\":\"invalid\",\"message\":${quote(why)}}}" }
 fn told(l: Leaf, home: str) -> str { "{\"name\":${quote(l.name)},\"title\":${quote(l.title)},\"url\":${quote("${home}pages/${l.id}")}}" }
 
-/// What the code's `tools.pages.*` gives. A client has its own pages only.
+/// What the code's `tools.pages.*` gives. A profile has its own pages only.
 pub fn leaf_call(h: Hall, client: str, home: str, what: str, args: std.json.Value) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let name = words(args, "name")
     h.desk.with { mut _a =>
@@ -64,7 +64,7 @@ pub fn leaves_page(all: Vec<Leaf>, now: i64) -> str {
     frame("/pages") { v =>
         title(mut v, "Pages", "Written by your agents with tools.pages.save(). They reach neither the network nor your session.")
         v.section(class: "panel") { v => if all.is_empty() { v.p(class: "sub") { v => say(mut v, "None yet. Ask an agent to save a page here.") } } else { v.div(class: "scroll") { v => v.table { v =>
-            v.thead { v => v.tr { v => { v.th { v => say(mut v, "Page") }; v.th(class: "wide") { v => say(mut v, "Client") }; v.th { v => say(mut v, "Saved") } } } }
+            v.thead { v => v.tr { v => { v.th { v => say(mut v, "Page") }; v.th(class: "wide") { v => say(mut v, "Profile") }; v.th { v => say(mut v, "Saved") } } } }
             v.tbody { v => for i in 0..all.len() { let l = all[all.len() - 1 - i].clone(); v.tr { v =>
                 v.td { v => v.link("/pages/${l.id}") { v => say(mut v, plain_text(l.title)) } }
                 v.td(class: "wide") { v => say(mut v, l.client) }

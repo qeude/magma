@@ -92,7 +92,7 @@ fn health(b: Book, now: i64) -> str {
 enum Turn { Goes, Wrong { why: str }, Left { calls: str } }
 
 /// Notes the user's word. The run goes on once each of its calls has one, and its answer goes to this request.
-/// For a client whose calls are approved on the web page, yes is not a word: the request only waits for the user's.
+/// For a profile whose calls are approved on the web page, yes is not a word: the request only waits for the user's.
 fn resume(h: Hall, who: Profile, ids: Vec<str>, yes: bool, target: Target) -> Turn {
     h.shelf.with { mut s =>
         let run: u64 = 0

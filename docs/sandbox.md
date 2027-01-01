@@ -15,7 +15,7 @@ The agent reads the answer of this code, and not what each call gave. Ten calls,
 | | |
 |---|---|
 | `tools.search({ query, namespace?, limit?, offset? })` | Finds tools by words. `namespace` keeps one source. Gives `{ items, total, hasMore, nextOffset }`, 12 items unless `limit` says more, up to 100. |
-| `tools.describe.tool({ path })` | The TypeScript types of a tool, and whether this client may call it. |
+| `tools.describe.tool({ path })` | The TypeScript types of a tool, and whether this profile may call it. |
 | `tools[path](input)` or `tools.a.b.c(input)` | Calls it. Gives `{ ok: true, data }` or `{ ok: false, error }`. |
 | `tools.pages.save({ name, title, html })` | Keeps a page that you open from the web page of Magma. `tools.pages.list({})` and `tools.pages.remove({ name })` go with it. |
 | `emit(value)` | Adds MCP content, such as an image, to the answer. |
@@ -24,7 +24,7 @@ The agent reads the answer of this code, and not what each call gave. Ten calls,
 
 Calls made together with `Promise.all` run together, 16 at a time.
 
-A call that fails does not throw: look at `ok`. A path that does not exist, or that this client may not see, does throw, with `no tool PATH`.
+A call that fails does not throw: look at `ok`. A path that does not exist, or that this profile may not see, does throw, with `no tool PATH`.
 
 ## Limits
 

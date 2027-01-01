@@ -24,7 +24,7 @@ docker logs magma
 The log gives a setup code. Open `http://127.0.0.1:4790/`, give the code and choose a password. Then, on the page:
 
 1. Add a source, such as `https://docs.mcp.cloudflare.com/mcp`, which needs no key.
-2. Add a client. Its key is shown once.
+2. Add a profile. Its key is shown once.
 
 Give both to your agent. For Claude Code:
 
@@ -40,9 +40,9 @@ Inside the container, `127.0.0.1` is the container itself: a source that runs on
 
 - **Few tokens.** The agent sees two tools, `execute` and `resume`, whatever the number of sources. It searches for the others when it needs them.
 - **Keys stay home.** The agent's code runs in a closed process without network, files or keys. Magma makes the calls.
-- **You approve what matters.** A call that destroys or sends something stops and waits for you, on a web page that shows all of it. [Clients and approval](docs/clients.md).
-- **Rights for each client.** What it sees, what it may do alone, what it must ask, and what it may never do.
-- **A journal.** Each call leaves a line: when, which client, which tool, and how it ended.
+- **You approve what matters.** A call that destroys or sends something stops and waits for you, on a web page that shows all of it. [Profiles and approval](docs/profiles.md).
+- **Rights for each profile.** What it sees, what it may do alone, what it must ask, and what it may never do.
+- **A journal.** Each call leaves a line: when, which profile, which tool, and how it ended.
 - **Pages.** An agent can keep a report or a chart for you, shown in a frame without scripts or network.
 
 <img src="web/approvals.png" alt="Three calls that wait for approval, each with everything it would send">
@@ -53,7 +53,7 @@ Inside the container, `127.0.0.1` is the container itself: a source that runs on
 |---|---|
 | [Install](docs/install.md) | without Docker, from other machines, updates, backups |
 | [Sources](docs/sources.md) | MCP servers, sign-ins, local servers, HTTP APIs |
-| [Clients and approval](docs/clients.md) | rights, approval, keys, journal |
+| [Profiles and approval](docs/profiles.md) | rights, approval, keys, journal |
 | [What an agent writes](docs/sandbox.md) | the sandbox, its functions and its limits |
 | [How it works](docs/how-it-works.md) | the processes, a call from end to end, what protects what |
 | [When something is wrong](docs/troubleshooting.md) | what you see, and what to do |
