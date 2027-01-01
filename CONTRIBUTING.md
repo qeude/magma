@@ -23,6 +23,7 @@ build/magma serve data build
 | `python3 tests/check.py` | what an agent can and cannot do, on pretend sources |
 | `python3 tests/hostile.py 30` | what no honest agent or source would send. After `SANITIZE=1 sh runner/build.sh` it also watches the memory |
 | `docker build --target test .` | both, as GitHub does |
+| `docker build -t magma . && tests/image.sh magma` | the image, by the steps of the README |
 
 The README says what each folder holds.
 
