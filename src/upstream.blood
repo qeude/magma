@@ -50,19 +50,20 @@ pub fn carry(door: str, all: Vec<Letter>) -> Vec<Heard> needs { Out } {
     out
 }
 
-/// A JSON-RPC message to an MCP server. A local program needs its id to be its place among those sent together.
-fn letter(s: Source, token: str, session: str, body: str) -> Letter {
+/// A message to an MCP server: a question when `id` is not 0. magma-fetch gives those to a local program their ids.
+fn letter(s: Source, token: str, session: str, id: u64, method: str, params: str) -> Letter {
+    let ask = "\"method\":${quote(method)}${if params.is_empty() { "" } else { ",\"params\":$params" }}}"
     if !s.command.is_empty() {
         let heads: Vec<str> = []
         for a in s.command { heads.push("arg $a") }
         for e in s.env { heads.push("env $e") }
-        return Letter { method: "RUN", url: s.name.clone(), heads, body: body.clone() }
+        return Letter { method: "RUN", url: "${s.name}.${s.connection}", heads, body: ask }
     }
     let heads = s.headers.clone()
     if !token.is_empty() { heads.push("Authorization: Bearer $token") }
     for h in ["Content-Type: application/json", "Accept: application/json, text/event-stream", "MCP-Protocol-Version: $SPEAKS"][..].to_vec() { heads.push(h.clone()) }
     if !session.is_empty() && session != "-" { heads.push("Mcp-Session-Id: $session") }
-    Letter { method: "POST", url: s.url.clone(), heads, body: body.clone() }
+    Letter { method: "POST", url: s.url.clone(), heads, body: "{\"jsonrpc\":\"2.0\",${if id == 0 { "" } else { "\"id\":$id," }}$ask" }
 }
 
 /// The answer to a question, alone or among the events of a stream.
@@ -77,17 +78,15 @@ fn message(body: str) -> std.json.Value {
     .Null
 }
 
-fn question(id: u64, method: str, params: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${quote(method)},\"params\":$params}" }
-
 /// Why a source gave nothing, in words.
 fn silence(s: Source, h: Heard) -> str { if h.status == 0 { "${s.name}: ${h.body}" } else { "${s.name} answered HTTP ${h.status}" } }
 
 /// Opens a session: what to send from then on, "-" when the source uses none.
 fn greet(door: str, s: Source, token: str) -> Said needs { Out } {
     if !s.command.is_empty() { return Said { result: .Null, trouble: "", session: "-" } }
-    let h = carry(door, [letter(s, token, "", question(1, "initialize", "{\"protocolVersion\":\"$SPEAKS\",\"capabilities\":{},\"clientInfo\":{\"name\":\"magma\",\"version\":\"0.1\"}}"))])[0].clone()
+    let h = carry(door, [letter(s, token, "", 1, "initialize", "{\"protocolVersion\":\"$SPEAKS\",\"capabilities\":{},\"clientInfo\":{\"name\":\"magma\",\"version\":\"0.1\"}}")])[0].clone()
     if member(message(h.body), "result").is_null() { return Said { result: .Null, trouble: silence(s, h), session: "", status: h.status } }
-    let _ = carry(door, [letter(s, token, h.session, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")])
+    let _ = carry(door, [letter(s, token, h.session, 0, "notifications/initialized", "")])
     Said { result: .Null, trouble: "", session: if h.session.is_empty() { "-" } else { h.session.clone() } }
 }
 
@@ -161,7 +160,7 @@ fn rest(s: Source, token: str, route: str, args: std.json.Value) -> Letter fails
     if r.body { heads.push("Content-Type: ${if odd(r.kind) { "application/json" } else { r.kind }}") }
     // The method is a word of the line that fetch.c reads, where others mean something else.
     let method = if ["GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OPTIONS"][..].to_vec().contains(r.method) { r.method.clone() } else { "GET" }
-    Letter { method, url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
+    Letter { method: method.clone(), url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
 }
 
 pub fn escape(s: str) -> str {
@@ -264,7 +263,7 @@ pub fn ask_all(door: str, dir: str, lock: std.sync.Mutex<u64>, all: Vec<Query>, 
         }
         open.insert(s.name.clone(), session.clone())
         out[i].session = session.clone()
-        bag.push(letter(s, token, session, question(bag.len() + 1, q.method, q.params)))
+        bag.push(letter(s, token, session, bag.len() + 1, q.method, q.params))
         sent.push(i)
     }
     let heard = carry(door, bag)
