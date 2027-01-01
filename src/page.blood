@@ -89,7 +89,7 @@ pub fn waiting_of(s: Shelf) -> Vec<Wait> {
 /// Why Magma asks for a tool whose source did not say that it destroys; "" for the others.
 fn doubt(t: Tool) -> str {
     if t.fresh == "new" { "This tool is new since you last looked at its source." } else if t.fresh == "eased" { "The source said that this tool destroys or changes something, and no longer does." }
-    else if t.says == "silent" { "The source does not say whether this tool changes or destroys anything." } else { "" }
+    else if t.says == "silent" { "The source does not say whether this tool changes or destroys anything." } else if t.says.is_empty() { "The source has not answered since Magma was updated: whether this tool changes or destroys anything is not known yet." } else { "" }
 }
 /// The sources with tools that the user has not seen.
 fn news(b: Book) -> Vec<str> { let out: Vec<str> = []; for t in b.catalog.tools { if !t.fresh.is_empty() { let n = b.catalog.sources[t.source].name.clone(); if !out.contains(n) { out.push(n) } } }; out }
@@ -240,8 +240,7 @@ pub fn sources_page(b: Book, now: i64, why: str) -> str {
 
 pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str {
     let st = state_of(b, s.name)
-    let at = b.states.find_index({ x => x.name == s.name }) ?? 0
-    let tools = b.catalog.tools.filter { t => t.source == at }
+    let tools = b.catalog.tools.filter { t => b.catalog.sources[t.source].name == s.name }
     frame("/sources") { v =>
         v.div(class: "title") { v =>
             title(mut v, s.name, if s.command.is_empty() { s.url.clone() } else { "started on this machine" })
@@ -266,18 +265,19 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
         if !fresh.is_empty() { v.section(class: "panel") { v =>
             v.h2 { v => say(mut v, "New or changed since you last looked") }
             v.p(class: "sub") { v => say(mut v, "They ask first until you have seen them, except for clients whose rules let them go.") }
-            v.ul(class: "tools") { v => for t in fresh { v.li { v => { v.code { v => say(mut v, t.name) }; v.span(class: "warn") { v => say(mut v, if t.fresh == "new" { "  new" } else { "  no longer said to destroy or change anything" }) }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
-            post(mut v, "/sources/seen", "acts") { v => { hidden(mut v, "name", s.name); for t in fresh { hidden(mut v, "tool", t.name) }; send(mut v, "I have seen them", "first") } }
+            v.ul(class: "tools") { v => for t in fresh { v.li { v => { v.code { v => say(mut v, b.label(t)) }; v.span(class: "warn") { v => say(mut v, if t.fresh == "new" { "  new" } else { "  no longer said to destroy or change anything" }) }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
+            post(mut v, "/sources/seen", "acts") { v => { hidden(mut v, "name", s.name); for t in fresh { hidden(mut v, "tool", b.label(t)) }; send(mut v, "I have seen them", "first") } }
         } }
-        let silent = tools.filter { t => t.says == "silent" }
+        // One from before Magma kept what a source says counts as well: that source may not answer for long.
+        let silent = tools.filter { t => t.says == "silent" || t.says.is_empty() }
         if !silent.is_empty() && !b.settings.profiles.is_empty() { v.details(class: "panel") { v =>
-            v.summary { v => say(mut v, "${some(silent.len(), "tool asks", "tools ask")} first because this source does not say what they do") }
+            v.summary { v => say(mut v, "${some(silent.len(), "tool asks", "tools ask")} first because Magma does not know from this source what they do") }
             v.p(class: "sub") { v => say(mut v, "Choose those that only read, or that you trust, and the client that may use them without your approval.") }
             post(mut v, "/sources/allow", "fields") { v =>
                 hidden(mut v, "name", s.name)
                 v.ul(class: "tools") { v => for t in silent { v.li { v =>
-                    v.label(class: "pick") { v => { v.el("input") { v => { v.attr("type", "checkbox"); v.attr("name", "tool"); v.attr("value", t.name) } }; v.code { v => say(mut v, t.name) } } }
-                    let path = "${s.name}.${s.connection}.${t.name}"
+                    v.label(class: "pick") { v => { v.el("input") { v => { v.attr("type", "checkbox"); v.attr("name", "tool"); v.attr("value", b.label(t)) } }; v.code { v => say(mut v, b.label(t)) } } }
+                    let path = "${s.name}.${b.catalog.sources[t.source].connection}.${t.name}"
                     let free = b.settings.profiles.filter({ p => covers(p.risky, path) }).map({ p => p.name.clone() })
                     v.p { v => say(mut v, if free.is_empty() { first(t.about, 240) } else { "Goes without asking for ${std.text.join(free, ", ")}. ${first(t.about, 240)}" }) }
                 } } }
@@ -288,7 +288,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
         v.section(class: "panel") { v =>
             v.h2 { v => say(mut v, some(tools.len(), "tool", "tools")) }
             if tools.is_empty() { v.p(class: "sub") { v => say(mut v, "They appear here once the source has answered.") } }
-            v.ul(class: "tools") { v => for t in tools { v.li { v => { v.code { v => say(mut v, t.name) }; if t.asks() || !t.fresh.is_empty() { v.span(class: "warn") { v => say(mut v, if t.says == "silent" { "  asks first: its source does not say what it does" } else { "  asks first" }) } }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
+            v.ul(class: "tools") { v => for t in tools { v.li { v => { v.code { v => say(mut v, b.label(t)) }; if t.asks() || !t.fresh.is_empty() { v.span(class: "warn") { v => say(mut v, if t.says == "silent" { "  asks first: its source does not say what it does" } else if t.says.is_empty() { "  asks first until its source has answered again" } else { "  asks first" }) } }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
         }
         v.details(class: "panel") { v => { v.summary { v => say(mut v, "Remove this source") }; post(mut v, "/sources/remove", "acts") { v => { hidden(mut v, "name", s.name); send(mut v, "Remove ${s.name} and its key", "danger"); v.span(class: "hint") { v => say(mut v, "Profiles lose its tools at once.") } } } } }
     }

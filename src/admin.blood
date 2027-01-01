@@ -348,12 +348,18 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             again = true
             go("/sources/$name")
         },
-        "/sources/seen" => { h.acknowledge(name, f.all("tool")); let _ = h.reopen(); go("/sources/$name") },
+        "/sources/seen" => {
+            let n = h.acknowledge(name, f.all("tool"))
+            // What asks has changed: it is a decision like the others.
+            if n > 0 { let x = Note { at: today(), client: "web page", what: "sources/$name: ${some(n, "tool", "tools")} seen", how: "changed" }; write_notes(h, [x.clone()], [x]) }
+            let _ = h.reopen()
+            go("/sources/$name")
+        },
         "/sources/allow" => {
             let client = f.get("client") ?? ""
             let chosen = f.all("tool")
             let paths: Vec<str> = []
-            for i in 0..b.catalog.tools.len() { let t = b.catalog.tools[i].clone(); if b.catalog.sources[t.source].name == name && chosen.contains(t.name) && ruled(b.catalog.path(i)) { paths.push(b.catalog.path(i)) } }
+            for i in 0..b.catalog.tools.len() { let t = b.catalog.tools[i].clone(); if b.catalog.sources[t.source].name == name && chosen.contains(b.label(t)) && ruled(b.catalog.path(i)) { paths.push(b.catalog.path(i)) } }
             if paths.is_empty() { return bad("No tool was chosen.") }
             let why = change(h, "clients/$client: $name without approval", { mut set =>
                 let .Some(i) = set.profiles.find_index({ p => p.name == client }) else { return "There is no client named $client." }
