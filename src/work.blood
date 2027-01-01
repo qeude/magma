@@ -12,6 +12,17 @@ const PATIENCE: u64 = 300000000000   // ns one run may take
 
 fn fault(id: u64, why: str) -> str { "{\"id\":$id,\"fault\":${quote(why)}}\n" }
 
+/// Some servers give their data only as the text of JSON: it is then given as `structuredContent` too, as others do.
+fn whole(r: std.json.Value) -> str {
+    let all = r.encode()
+    let content = member(r, "content")
+    if content.len() != 1 || !member(r, "structuredContent").is_null() { return all }
+    let text = words(content.at(0) ?? .Null, "text").trim()
+    if !text.starts_with("{") { return all }
+    let v: std.json.Value = std.json.Value.parse(text) catch { _ => return all }
+    "${all[..all.len() - 1]},\"structuredContent\":${v.encode()}}"
+}
+
 /// Answers every call of one message of the code.
 fn settle(desk: Desk, lock: std.sync.Mutex<u64>, who: Profile, calls: Vec<Call>, mut sessions: Map<str, str>) -> str needs { Out } {
     let c = desk.catalog
@@ -22,6 +33,8 @@ fn settle(desk: Desk, lock: std.sync.Mutex<u64>, who: Profile, calls: Vec<Call>,
         if q.path == "search" { out = "$out{\"id\":${q.id},\"result\":${c.search(who, q.args)}}\n"; continue }
         if q.path == "describe.tool" { out = "$out{\"id\":${q.id},\"result\":${c.describe(who, words(q.args, "path"))}}\n"; continue }
         let .Some(i) = c.find(who, q.path) else { out = "$out${fault(q.id, "no tool ${q.path}: use tools.search()")}"; continue }
+        let no = c.refusal(who, i)
+        if !no.is_empty() { out = "$out{\"id\":${q.id},\"result\":{\"ok\":false,\"error\":{\"code\":\"not_allowed\",\"message\":${quote(no)}}}}\n"; continue }
         let s = c.sources[c.tools[i].source].clone()
         far.push(Query { session: sessions.lookup(s.name) ?? "", source: s, method: "tools/call", params: "{\"name\":${quote(c.tools[i].name)},\"arguments\":${if q.args.is_object() { q.args.encode() } else { "{}" }}}", route: c.route(i), args: q.args.clone() })
         ids.push(q.id)
@@ -34,7 +47,7 @@ fn settle(desk: Desk, lock: std.sync.Mutex<u64>, who: Profile, calls: Vec<Call>,
         sessions.insert(far[i].source.name.clone(), r.session.clone())
         let result = if !r.trouble.is_empty() { "{\"ok\":false,\"error\":{\"code\":\"upstream_error\",\"message\":${quote(r.trouble)}}}" }
             else if member(r.result, "isError").as_bool() ?? false { "{\"ok\":false,\"error\":{\"code\":\"tool_error\",\"message\":${quote(words(member(r.result, "content").at(0) ?? .Null, "text"))},\"details\":${r.result.encode()}}}" }
-            else { "{\"ok\":true,\"data\":${r.result.encode()}}" }
+            else { "{\"ok\":true,\"data\":${whole(r.result)}}" }
         out = "$out{\"id\":${ids[i]},\"result\":$result}\n"
     }
     out

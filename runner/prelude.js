@@ -44,7 +44,7 @@
   const describe = async a => {
     const d = await ask('describe.tool', a);
     if (d.error) return d;
-    return { path: d.path, name: d.name, description: d.description, inputTypeScript: ts(d.inputSchema, d.inputSchema, 0, []),
+    return { path: d.path, name: d.name, description: d.description, annotations: d.annotations, inputTypeScript: ts(d.inputSchema, d.inputSchema, 0, []),
       outputTypeScript: `{ ok: true; data: ${d.outputSchema ? `{ structuredContent: ${ts(d.outputSchema, d.outputSchema, 0, [])}; content: unknown[] }` : 'unknown'} } | { ok: false; error: ToolError }`,
       typeScriptDefinitions: { ToolError: '{ code: string; message: string; details?: unknown }' } };
   };

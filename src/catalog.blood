@@ -14,18 +14,20 @@ pub struct Source {
     oauth: bool = false,       // its token is in DIR/tokens/NAME.json
 }
 /// A client. `key`: the SHA-256 of what it shows, in hexadecimal. `allow`: paths of tools, where a final * stands for anything.
+/// `risky`: the same, for the tools that destroy or change something. They are refused unless they are here too.
 @derive(std.Json)
-pub struct Profile { name: str, key: str, allow: Vec<str> }
+pub struct Profile { name: str, key: str, allow: Vec<str>, risky: Vec<str> = [] }
 @derive(std.Json)
 pub struct Settings { port: u64, profiles: Vec<Profile>, sources: Vec<Source> }
 
 /// The schemas stay in a file, from `at`: `input` bytes, `output` bytes (0: none given), then `route` bytes for a REST tool.
 @derive(std.Json)
-pub struct Tool { name: str, about: str, source: u64, at: u64, input: u64, output: u64, route: u64 }
+pub struct Tool { name: str, about: str, source: u64, at: u64, input: u64, output: u64, route: u64, risky: bool }
 pub struct Catalog { dir: str, sources: Vec<Source>, tools: Vec<Tool> }
 
-pub fn Profile.may(p: Profile, path: str) -> bool {
-    for a in p.allow { if a == path || a.ends_with("*") && path.starts_with(a[..a.len() - 1]) { return true } }
+pub fn Profile.may(p: Profile, path: str) -> bool { covers(p.allow, path) }
+fn covers(all: Vec<str>, path: str) -> bool {
+    for a in all { if a == path || a.ends_with("*") && path.starts_with(a[..a.len() - 1]) { return true } }
     false
 }
 
@@ -45,7 +47,9 @@ pub fn Catalog.learn(mut c: Catalog, source: u64, all: std.json.Value, mut file:
         let output = if given.is_null() { "" } else { given.encode() }
         let way = member(t, "route")
         let route = if way.is_null() { "" } else { way.encode() }
-        c.tools.push(Tool { name: words(t, "name"), about: words(t, "description"), source, at: base, input: input.len(), output: output.len(), route: route.len() })
+        // What the source says of its tool; for a REST one, anything but reading.
+        let risky = member(member(t, "annotations"), "destructiveHint").as_bool() ?? (!way.is_null() && words(way, "method") != "GET")
+        c.tools.push(Tool { name: words(t, "name"), about: words(t, "description"), source, at: base, input: input.len(), output: output.len(), route: route.len(), risky })
         for part in [input, output, route] { file.push_str(part); base += part.len() }
     }
 }
@@ -104,9 +108,14 @@ pub fn Catalog.find(c: Catalog, who: Profile, path: str) -> Option<u64> {
     .None
 }
 
+/// Why the profile may not call a tool it sees, "" when it may.
+pub fn Catalog.refusal(c: Catalog, who: Profile, i: u64) -> str {
+    if !c.tools[i].risky || covers(who.risky, c.path(i)) { "" } else { "${c.path(i)} can destroy or change something, and this client may not call it. Do not look for a way around: tell the user, who can add it to `risky` in the client's profile" }
+}
+
 pub fn Catalog.describe(c: Catalog, who: Profile, path: str) -> str needs { std.sys.Fs } {
     let .Some(i) = c.find(who, path) else { return "{\"error\":{\"code\":\"tool_not_found\",\"message\":${quote("no tool $path: use tools.search()")}}}" }
     let t = c.tools[i].clone()
     let output = c.part(t.at + t.input, t.output)
-    "{\"path\":${quote(path)},\"name\":${quote(t.name)},\"description\":${quote(t.about)},\"inputSchema\":${c.part(t.at, t.input)},\"outputSchema\":${if output.is_empty() { "null" } else { output }}}"
+    "{\"path\":${quote(path)},\"name\":${quote(t.name)},\"description\":${quote(t.about)},\"inputSchema\":${c.part(t.at, t.input)},\"outputSchema\":${if output.is_empty() { "null" } else { output }},\"annotations\":{\"risky\":${t.risky},\"allowed\":${c.refusal(who, i).is_empty()}}}"
 }

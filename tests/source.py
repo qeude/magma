@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sessions = set(); opened = 0; renewed = 0
 props = {f"field_{i}": {"type": "string", "description": "What this field is for, in a sentence of a usual length."} for i in range(12)}
 TOOLS = [{"name": f"tool_{i}", "description": f"Does the thing number {i} to a repository, an issue or a message. " * 3, "inputSchema": {"type": "object", "properties": props, "required": ["field_0"]}} for i in range(1000)]
-TOOLS += [{"name": n, "description": n, "inputSchema": {"type": "object"}} for n in ("slow", "echo", "broken", "stream", "forget", "big")]
+TOOLS += [{"name": n, "description": n, "inputSchema": {"type": "object"}, "annotations": {"destructiveHint": n in ("wipe", "drop")}} for n in ("wipe", "drop", "slow", "echo", "broken", "stream", "forget", "big")]
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass

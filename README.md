@@ -1,3 +1,5 @@
+<img src="icon/icon-192.png" width="96" alt="">
+
 # Magma
 
 A small gateway between AI agents and their tools, written in [Blood](https://blood-lang.org).
@@ -29,14 +31,14 @@ build/magma serve DIR build
 ```json
 {
   "port": 4790,
-  "profiles": [{ "name": "me", "key": "SHA-256 of the client's key, in hexadecimal", "allow": ["*"] },
+  "profiles": [{ "name": "me", "key": "SHA-256 of the client's key, in hexadecimal", "allow": ["*"], "risky": ["files.me.write_file"] },
                { "name": "reader", "key": "...", "allow": ["docs.*", "files.me.read_file"] }],
   "sources": [{ "name": "docs", "connection": "main", "url": "https://docs.mcp.cloudflare.com/mcp" },
               { "name": "files", "connection": "me", "command": ["node", "server.js"], "env": ["PATH=/usr/bin"] }]
 }
 ```
 
-A client sends its key as `Authorization: Bearer KEY` to `http://127.0.0.1:4790/mcp`. A profile neither sees nor calls a tool outside its `allow`. Tools are read from the sources when Magma starts. `deploy/magma.service` runs it with systemd.
+A client sends its key as `Authorization: Bearer KEY` to `http://127.0.0.1:4790/mcp`. A profile neither sees nor calls a tool outside its `allow`. A tool that its source marks as destructive, or that writes to an HTTP API, is refused unless the profile also names it in `risky`. Tools are read from the sources when Magma starts. `deploy/magma.service` runs it with systemd.
 
 In the sandbox:
 
@@ -53,7 +55,7 @@ return r.ok ? r.data : r.error;
 - `runner/fetch.c`: talks to the sources with libcurl, keeps the connections open and runs the local servers. `runner/wait.c` starts it at the first question.
 - `tests/check.py`: what an agent can and cannot do, on pretend sources.
 
-Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. A tool an agent may call, it may call without asking: keep `allow` short.
+Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. An agent calls what its profile allows without asking anyone, and a source may forget to mark a tool as destructive: keep `allow` short.
 
 ## Not there yet
 
