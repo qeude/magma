@@ -141,41 +141,87 @@ pub fn unsent(route: str, args: std.json.Value) -> Vec<str> {
 /// What a schema says of one argument.
 enum Part { Free, Unknown, Known { schema: std.json.Value } }
 
-fn follow(root: std.json.Value, to: str) -> std.json.Value {
-    if !to.starts_with("#/") { return .Null }
-    let at = root.clone()
-    for p in to[2..].clone().split("/") { at = member(at, p.replace("~1", "/").replace("~0", "~")) }
-    at
+/// How far into a schema Magma goes, through its parts and its references: some go round for ever.
+const DEEP: u64 = 64
+
+/// Takes the values of `v` from `fuel`, and stops when there is none left.
+fn weigh(v: std.json.Value, mut fuel: u64) {
+    if fuel == 0 { return }
+    fuel -= 1
+    match v {
+        .Object { values, .. } => for i in 0..values.len() { if fuel == 0 { return }; weigh(values[i], mut fuel) },
+        .List { items } => for i in 0..items.len() { if fuel == 0 { return }; weigh(items[i], mut fuel) },
+        _ => (),
+    }
+}
+/// A copy of a part of a schema, which costs what it weighs; `.Null` when there is not enough `fuel`.
+fn copied(v: std.json.Value, mut fuel: u64) -> std.json.Value { weigh(v, mut fuel); if fuel == 0 { .Null } else { v.clone() } }
+
+/// The names in a reference such as `#/$$defs/x`.
+fn steps(to: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in to[2..].clone().split("/") { out.push(p.replace("~1", "/").replace("~0", "~")) }
+    out
 }
 
-/// The argument `key` in the schema `s`. `fuel`: how much is still looked at, since a source may send a maze.
-fn part_of(root: std.json.Value, s: std.json.Value, key: str, mut fuel: u64) -> Part {
+/// The argument `key` in the schema `s`. `fuel`: how much is still looked at, since a source may send a maze. At 0, what is said of the others is not known.
+fn part_of(root: std.json.Value, s: std.json.Value, key: str, deep: u64, mut fuel: u64) -> Part {
     if !s.is_object() || fuel == 0 { return .Free }
+    if deep == DEEP { fuel = 0; return .Free }
     fuel -= 1
     let to = words(s, "$$ref")
-    if !to.is_empty() { return part_of(root, follow(root, to), key, mut fuel) }
-    let all = member(s, "properties")
-    if all.get_view(key) is .Some(x) { return .Known { schema: x.to_owned() } }
-    let free = !all.is_object()
-    for w in ["allOf", "anyOf", "oneOf"][..].to_vec() {
-        let l = member(s, w)
-        for i in 0..l.len() { match part_of(root, l.at(i) ?? .Null, key, mut fuel) { .Known { schema } => return .Known { schema: schema.clone() }, .Unknown => free = false, .Free => () } }
+    if !to.is_empty() {
+        if !to.starts_with("#/") { return .Free }
+        // A reference may be as long as the description.
+        fuel -= std.num.min(fuel, to.len() / 16)
+        if fuel == 0 { return .Free }
+        return part_at(root, root, steps(to), 0, key, deep, mut fuel)
     }
-    let more = member(s, "additionalProperties")
-    if more.is_object() { return .Known { schema: more } }
-    if more.as_bool() is .Some(b) { return if b { .Free } else { .Unknown } }
-    if free || !member(s, "patternProperties").is_null() { .Free } else { .Unknown }
+    let free = true
+    if s.get_view("properties") is .Some(all) {
+        if all.get_view(key) is .Some(x) { let own = copied(x, mut fuel); return if fuel == 0 { .Free } else { .Known { schema: own } } }
+        free = !all.is_object()
+    }
+    for w in ["allOf", "anyOf", "oneOf"][..].to_vec() {
+        if s.get_view(w) is .Some(.List { items }) { for i in 0..items.len() { match part_of(root, items[i], key, deep + 1, mut fuel) { .Known { schema } => return .Known { schema: schema.clone() }, .Unknown => free = false, .Free => () } } }
+    }
+    if s.get_view("additionalProperties") is .Some(more) {
+        if more.is_object() { let own = copied(more, mut fuel); return if fuel == 0 { .Free } else { .Known { schema: own } } }
+        if more.as_bool() is .Some(b) { return if b { .Free } else { .Unknown } }
+    }
+    if free || s.get_view("patternProperties") is .Some(_) { .Free } else { .Unknown }
+}
+/// The same, in the schema that `path` leads to from `at`.
+fn part_at(root: std.json.Value, at: std.json.Value, path: Vec<str>, i: u64, key: str, deep: u64, mut fuel: u64) -> Part {
+    if i == path.len() { return part_of(root, at, key, deep + 1, mut fuel) }
+    if fuel == 0 { return .Free }
+    fuel -= 1
+    if i == DEEP { fuel = 0; return .Free }
+    if at.get_view(path[i]) is .Some(x) { part_at(root, x, path, i + 1, key, deep, mut fuel) } else { .Free }
 }
 /// What a schema says of the parts of a list.
-fn items_of(root: std.json.Value, s: std.json.Value, mut fuel: u64) -> std.json.Value {
+fn items_of(root: std.json.Value, s: std.json.Value, deep: u64, mut fuel: u64) -> std.json.Value {
     if !s.is_object() || fuel == 0 { return .Null }
+    if deep == DEEP { fuel = 0; return .Null }
     fuel -= 1
     let to = words(s, "$$ref")
-    if !to.is_empty() { return items_of(root, follow(root, to), mut fuel) }
-    let one = member(s, "items")
-    if one.is_object() { return one }
-    for w in ["allOf", "anyOf", "oneOf"][..].to_vec() { let l = member(s, w); for i in 0..l.len() { let x = items_of(root, l.at(i) ?? .Null, mut fuel); if x.is_object() { return x } } }
+    if !to.is_empty() {
+        if !to.starts_with("#/") { return .Null }
+        // A reference may be as long as the description.
+        fuel -= std.num.min(fuel, to.len() / 16)
+        if fuel == 0 { return .Null }
+        return items_at(root, root, steps(to), 0, deep, mut fuel)
+    }
+    if s.get_view("items") is .Some(one) { if one.is_object() { return copied(one, mut fuel) } }
+    for w in ["allOf", "anyOf", "oneOf"][..].to_vec() { if s.get_view(w) is .Some(.List { items }) { for i in 0..items.len() { let x = items_of(root, items[i], deep + 1, mut fuel); if x.is_object() { return x } } } }
     .Null
+}
+fn items_at(root: std.json.Value, at: std.json.Value, path: Vec<str>, i: u64, deep: u64, mut fuel: u64) -> std.json.Value {
+    if i == path.len() { return items_of(root, at, deep + 1, mut fuel) }
+    if fuel == 0 { return .Null }
+    fuel -= 1
+    if i == DEEP { fuel = 0; return .Null }
+    if at.get_view(path[i]) is .Some(x) { items_at(root, x, path, i + 1, deep, mut fuel) } else { .Null }
 }
 
 /// One line of a waiting call. `label`: where the value is, which the agent chose. All the others are Magma's own words, and the page shows them apart:
@@ -185,8 +231,8 @@ pub struct Fact { label: str, kind: str, value: str, text: str = "", mark: str =
 /// What a tool takes, as its source describes it. `unsent`: what this call gives and Magma leaves out.
 pub struct Shape { root: std.json.Value, unsent: Vec<str>, fuel: u64 = 100000 }
 
-/// Whether the source says which arguments the tool takes.
-pub fn Shape.silent(s: Shape) -> bool { let fuel: u64 = 1000; part_of(s.root, s.root, "", mut fuel) is .Free }
+/// Whether the source does not say which arguments the tool takes, or in such a way that Magma could not follow it to the end.
+pub fn Shape.silent(s: Shape) -> bool { let fuel = s.fuel; s.fuel == 0 || part_of(s.root, s.root, "", 0, mut fuel) is .Free }
 
 fn simple(k: str) -> bool { for c in std.bytes.of_str(k) { if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return false } }; !k.is_empty() }
 
@@ -200,7 +246,7 @@ pub fn facts(label: str, v: std.json.Value, s: std.json.Value, mark: str, mut sh
                 // A name that could pass for something else is in quotes.
                 let at = if !simple(k) { "$label[${quote(k)}]" } else if label.is_empty() { k.clone() } else { "$label.$k" }
                 let fuel = shape.fuel
-                let part = part_of(shape.root, s, k, mut fuel)
+                let part = part_of(shape.root, s, k, 0, mut fuel)
                 shape.fuel = fuel
                 let word = if !mark.is_empty() { mark.clone() } else if label.is_empty() && shape.unsent.contains(k) { "not sent" } else if part is .Unknown { "not known to this tool" } else { "" }
                 facts(at, values[i], if part is .Known { schema } { schema } else { .Null }, word, mut shape, mut out)
@@ -209,7 +255,7 @@ pub fn facts(label: str, v: std.json.Value, s: std.json.Value, mark: str, mut sh
         .List { items } => {
             if items.len() == 0 { out.push(Fact { label: label.clone(), kind: "empty list", value: "[]", mark: mark.clone() }) }
             let fuel = shape.fuel
-            let one = items_of(shape.root, s, mut fuel)
+            let one = items_of(shape.root, s, 0, mut fuel)
             shape.fuel = fuel
             for i in 0..items.len() { facts("$label[$i]", items[i], one, mark, mut shape, mut out) }
         },

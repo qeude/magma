@@ -120,7 +120,7 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
                     if at is .Some(i) { let t = b.catalog.tools[i].clone(); let why = doubt(t); if !why.is_empty() { v.p(class: "what own") { v => { say(mut v, "$why You can let it go without asking on the page of "); v.link("/sources/${b.catalog.sources[t.source].name}") { v => say(mut v, b.catalog.sources[t.source].name) }; say(mut v, ".") } } } }
                 }
                 if !w.held.sends.is_empty() { v.div(class: "sends") { v => { v.span(class: "own") { v => say(mut v, "Sends") }; v.code { v => say(mut v, w.held.sends) } } } }
-                if w.silent && w.lines.len() > 0 && !w.lines[0].label.is_empty() { v.p(class: "own lone") { v => say(mut v, "The source of this tool does not say which arguments it takes, or at too great a length: Magma cannot tell those it ignores.") } }
+                if w.silent && w.lines.len() > 0 && !w.lines[0].label.is_empty() { v.p(class: "own lone") { v => say(mut v, "The source of this tool does not say which arguments it takes, or in a description that is too long or goes round: Magma cannot tell those it ignores.") } }
                 v.dl(class: "facts") { v => for x in w.lines { v.div { v =>
                     v.dt { v => { if x.label.is_empty() { v.span(class: "own") { v => say(mut v, "no argument") } } else { say(mut v, x.label); v.span(class: "own") { v => say(mut v, x.kind) } } } }
                     v.dd { v =>

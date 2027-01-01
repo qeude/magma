@@ -23,6 +23,10 @@ BASE = [{"name": "wipe", "inputSchema": mail, "annotations": {"destructiveHint":
         {"name": "silent", "inputSchema": free}, {"name": "allowed", "inputSchema": free}, {"name": "reads", "inputSchema": free, "annotations": {"readOnlyHint": True}}, {"name": "turns", "inputSchema": free, "annotations": {"destructiveHint": True}}]
 TOOLS = list(BASE)
 LONG = [{"name": n, "inputSchema": {"type": "object", "properties": {"a": {"enum": [0] * k}}}, "annotations": {"destructiveHint": True}} for n, k in (("near", 60_000), ("next", 60_000), ("over", 400_000))]
+ring = {"$ref": "#/$defs/x"}; many = {f"k{i}": {} for i in range(3000)}
+LONG += [{"name": n, "inputSchema": {"type": "object", "properties": {"a": a}, "$defs": D}, "annotations": {"destructiveHint": True}} for n, a, D in (
+    ("ring", ring, {"x": ring}), ("maze", ring, {"x": {"allOf": [ring] * 9}}), ("rings", {"items": ring}, {"x": {"allOf": [{"items": ring}, ring]}}),
+    ("chain", {"$ref": "#/$defs/x0"}, {f"x{i}": {"$ref": f"#/$defs/x{i + 1}"} for i in range(1500)}), ("wide", {"additionalProperties": {"enum": [0] * 50_000}}, {}), ("far", {"$ref": "#" + "/$defs" * 9000}, {}))]
 class Source(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -204,10 +208,15 @@ def left():
     check("results that nobody asks for give their place to any client", all("waiting" in x for x in A + B) and "waiting" not in full and "waiting" in r, (full, r))
     return s
 def long():
-    s = Server(more=[{"name": "long", "connection": "a", "url": f"http://127.0.0.1:{SP}/long"}]).setup(); until(lambda: s.health().get("tools") == 15)
+    s = Server(more=[{"name": "long", "connection": "a", "url": f"http://127.0.0.1:{SP}/long"}]).setup(); until(lambda: s.health().get("tools") == 21)
     r = s.run("const t = tools.long.a; return await Promise.all(Array.from({length: 50}, (_, i) => (i % 2 ? t.near : t.next)({a: 1, b: 2})))"); c, b, _ = s.web("/"); s.answer(r, "no")
     hw = next(int(l.split()[1]) for l in open(f"/proc/{s.p.pid}/status") if l.startswith("VmHWM")) // 1024; check("page: fifty calls of tools with a long description are read without much memory", c == 200 and b.count("not known to this tool") == 50 and hw < 150, (c, b.count("not known to this tool"), hw))
-    r = s.run("await tools.long.a.over({a: 1, b: 2})"); b = s.web("/")[1]; s.answer(r, "no"); check("page: a description that is too long is not read, and the page says so", "at too great a length" in b and "not known to this tool" not in b, rows(b))
+    r = s.run("await tools.long.a.over({a: 1, b: 2})"); b = s.web("/")[1]; s.answer(r, "no"); check("page: a description that is too long is not read, and the page says so", "too long or goes round" in b and "not known to this tool" not in b, rows(b))
+    for n in ("ring", "maze", "rings", "chain", "wide", "far"):
+        R = [s.run(f"await tools.long.a.{n}({json.dumps({'a': a})})") for a in ({"z": "v"}, [{"z": "v"}], many)]; a = time.time()
+        try: c, b, _ = s.web("/")
+        except OSError as e: c, b = repr(e), ""
+        a = time.time() - a; check(f"page: a maze in a description ({n}) neither stops Magma nor holds it, and hides no value", c == 200 and [len(x) for x in rows(b)] == [2, 2, 6000] and a < 3 and (n == "wide" or "too long or goes round" in b), (c, [len(x) for x in rows(b)], a)); [s.answer(r, "no") for r in R]
     return s
 
 with cf.ThreadPoolExecutor(6) as x:
