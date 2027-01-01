@@ -44,6 +44,9 @@ pub fn Shelf.left(s: Shelf, run: u64) -> Vec<str> {
 pub fn Shelf.pin(mut s: Shelf, bin: str) { let n = s.pins.lookup(bin) ?? 0; s.pins.insert(bin.clone(), n + 1) }
 pub fn Shelf.unpin(mut s: Shelf, bin: str) { let n = s.pins.lookup(bin) ?? 0; if n > 1 { s.pins.insert(bin.clone(), n - 1) } else { let _ = s.pins.remove(bin) } }
 
+/// The connection `serial` is closed.
+pub fn Shelf.leave(mut s: Shelf, serial: u64) { for run in s.back.keys() { if s.back.lookup(run) is .Some(t) { if t.serial == serial { let _ = s.back.remove(run) } } } }
+
 /// The end of a run. Gives the request that had just come for it, if one did: somebody must answer it.
 pub fn Shelf.forget(mut s: Shelf, run: u64) -> Option<Target> {
     for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run { let _ = s.held.remove(id) } } }

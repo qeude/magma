@@ -31,8 +31,9 @@ fn watch(mut poll: std.sys.Poller, fd: i32, token: u64, interest: std.sys.Intere
     }
 }
 
-fn drop(mut s: Server, mut poll: std.sys.Poller, fd: i32) needs { Sys } {
-    let _ = s.conns.remove(fd)
+fn drop(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32) needs { Sys } {
+    // A run that was to answer here waits for the next request instead.
+    if s.conns.remove(fd) is .Some(c) { h.shelf.with { mut x => x.leave(c.serial) } }
     std.sys.Poll.deregister(mut poll, fd) ?? ()
     raw_close(fd)
 }
@@ -192,7 +193,7 @@ fn on_ready(h: Hall, mut s: Server, mut poll: std.sys.Poller, fd: i32, readable:
     }
     let going = open && (c.busy || flush(mut poll, fd, mut c))
     s.conns.insert(fd, move c)
-    if !going { drop(mut s, mut poll, fd) }
+    if !going { drop(h, mut s, mut poll, fd) }
 }
 
 fn accept_all(mut s: Server, mut poll: std.sys.Poller, listener: i32) needs { Sys } {
@@ -249,15 +250,15 @@ fn run(h: Hall, mut s: Server, mut poll: std.sys.Poller, listener: i32, stop: st
                         going = flush(mut poll, d.fd, mut c)
                     }
                     s.conns.insert(d.fd, move c)
-                    if !going { drop(mut s, mut poll, d.fd) }
+                    if !going { drop(h, mut s, mut poll, d.fd) }
                 }
             }
-            else if e.hangup || e.error { drop(mut s, mut poll, (e.token.raw - 1).to_i32()) }
+            else if e.hangup || e.error { drop(h, mut s, mut poll, (e.token.raw - 1).to_i32()) }
             else { on_ready(h, mut s, mut poll, (e.token.raw - 1).to_i32(), e.readable, jobs) }
         }
         let now = seconds()
         if now >= s.gather_at && !s.gathering { s.gather(jobs, s.tries > 0) }
-        for fd in s.conns.keys() { if s.conns.lookup(fd) is .Some(c) { if !c.busy && now - c.seen > 75 { drop(mut s, mut poll, fd) } } }
+        for fd in s.conns.keys() { if s.conns.lookup(fd) is .Some(c) { if !c.busy && now - c.seen > 75 { drop(h, mut s, mut poll, fd) } } }
     }
 }
 
