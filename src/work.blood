@@ -49,7 +49,7 @@ fn settle(h: Hall, c: Catalog, who: Profile, calls: Vec<Call>, agreed: bool, mut
             .Ask => if !agreed { asks.push(Ask { call: q.clone(), id: std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => { out = "$out${refused(q.id, "not_allowed", "no random number could be had")}"; continue } }) }); continue },
         }
         let s = c.sources[c.tools[i].source].clone()
-        far.push(Query { session: sessions.lookup(s.name) ?? "", source: s, method: "tools/call", params: "{\"name\":${quote(c.tools[i].name)},\"arguments\":${if q.args.is_object() { q.args.encode() } else { "{}" }}}", route: c.route(i), args: q.args.clone() })
+        far.push(Query { session: sessions.lookup(mark(s)) ?? "", source: s, method: "tools/call", params: "{\"name\":${quote(c.tools[i].name)},\"arguments\":${if q.args.is_object() { q.args.encode() } else { "{}" }}}", route: c.route(i), args: q.args.clone() })
         made.push(q.clone())
     }
     // Sixteen at a time: code may ask for hundreds.
@@ -59,7 +59,7 @@ fn settle(h: Hall, c: Catalog, who: Profile, calls: Vec<Call>, agreed: bool, mut
     let ms = (std.sys.Clock.now() - start) / 1000000
     for i in 0..said.len() {
         let r = said[i].clone()
-        sessions.insert(far[i].source.name.clone(), r.session.clone())
+        sessions.insert(mark(far[i].source), r.session.clone())
         let wrong = if !r.trouble.is_empty() { r.trouble.clone() } else if member(r.result, "isError").as_bool() ?? false { words(member(r.result, "content").at(0) ?? .Null, "text") } else { "" }
         let result = if !r.trouble.is_empty() { "{\"ok\":false,\"error\":{\"code\":\"upstream_error\",\"message\":${quote(r.trouble)}}}" }
             else if member(r.result, "isError").as_bool() ?? false { "{\"ok\":false,\"error\":{\"code\":\"tool_error\",\"message\":${quote(wrong)},\"details\":${r.result.encode()}}}" }
@@ -67,20 +67,17 @@ fn settle(h: Hall, c: Catalog, who: Profile, calls: Vec<Call>, agreed: bool, mut
         out = "$out{\"id\":${made[i].id},\"result\":$result}\n"
         let good = r.trouble.is_empty() && !(member(r.result, "isError").as_bool() ?? false)
         // What a source says of a failure may hold the user's data: only that it did not answer is written.
-        notes.push(Note { at, client: who.name.clone(), what: made[i].path.clone(), how: if good { "done" } else { "failed" }, ms, why: in_short(far[i].source.name, r.trouble) })
+        notes.push(Note { at, client: who.name.clone(), what: made[i].path.clone(), how: if good { "done" } else { "failed" }, ms, why: if r.trouble.is_empty() { "" } else { in_short(far[i].source.name, r.status) } })
     }
     write_notes(h, notes)
     out
 }
 
 /// What the journal says of a failure: the status alone, since the source's own words may repeat what it was asked.
-fn in_short(name: str, trouble: str) -> str {
-    if trouble.is_empty() { return "" }
-    let start = "$name answered HTTP "
-    if !trouble.starts_with(start) { return "$name did not answer" }
-    let code = trouble[start.len()..].clone()
-    "$start${code[..code.find(":") ?? code.len()]}"
-}
+fn in_short(name: str, status: u64) -> str { if status == 0 { "$name did not answer" } else if status == 200 { "$name answered with an error" } else { "$name answered HTTP $status" } }
+
+/// What a session belongs to: another address or key under the same name needs another one.
+fn mark(s: Source) -> str { "${s.name} ${s.url} ${std.text.join(s.headers, " ")} ${std.text.join(s.command, " ")}" }
 
 /// The beginning of a text, in whole characters.
 fn first(s: str, n: u64) -> str { if s.len() <= n { s.clone() } else { std.text.from_utf8_lossy(std.bytes.of_str(s)[..n].to_vec()) } }
@@ -219,8 +216,9 @@ pub fn work(h: Hall, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, 
         let j = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         match j.task {
             .Run => {
-                let book = h.book()
+                let book = h.pinned()
                 book.with { b => execute(h, b.catalog, j, mut sessions, done, bell) }
+                book.with { b => h.shelf.with { mut s => s.unpin(b.catalog.bin) } }
                 std.sync.Shared.release(move book)
             },
             .Gather { missing } => {

@@ -96,6 +96,7 @@ fn resume(h: Hall, who: Profile, ids: Vec<str>, yes: bool, target: Target) -> Tu
             let .Some(x) = s.held.lookup(id) else { why = "no call waits under the id $id: it was answered already, or an hour passed"; break }
             if x.who != who.key { why = "no call waits under the id $id: it was answered already, or an hour passed"; break }
             if run != 0 && x.run != run { why = "these ids belong to different runs: call resume once for each"; break }
+            if yes && x.said is .No || !yes && x.said is .Yes { why = "the call $id was answered already, the other way"; break }
             run = x.run
         }
         if why.is_empty() && s.back.contains(run) { why = "another request already waits for this run" }
@@ -226,6 +227,7 @@ fn Server.gathered(mut s: Server, h: Hall, jobs: std.sync.Channel<Job>) needs { 
 
 fn run(h: Hall, mut s: Server, mut poll: std.sys.Poller, listener: i32, stop: std.sys.SignalWatcher, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { Sys, std.sys.Signals } fails { std.sys.IoError } {
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    s.gather(jobs, false)
     while true {
         ready.clear()
         let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(15000000000))?
@@ -279,6 +281,11 @@ pub fn main() -> u8 needs { std.os.Libc } {
             let post = std.sys.spawn_io(std.sys.argv_command(["${args[2]}/magma-wait", door.clone(), "${args[2]}/magma-fetch"]), std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move post)
             for _ in 0..100u64 { if std.sys.Fs.exists(door)? { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+            // Clients read once what there is: the first time, the sources are asked before any client is heard.
+            if book.catalog.tools.is_empty() && !book.settings.sources.is_empty() {
+                let _ = std.sys.Process.run(std.sys.argv_command(["/proc/self/exe", "gather", dir.clone(), door.clone()])) catch { _ => std.sys.Output { status: .Unknown, stdout: "", stderr: "" } }
+                book = open_book(dir)?
+            }
             std.sys.Stdio.eprintln("magma: ${book.catalog.tools.len()} tools known from ${book.settings.sources.len()} sources")
             let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), port.to_u16()), std.sys.ListenOptions {})?
             std.sys.Net.set_nonblocking(listener, true) ?? ()
@@ -295,7 +302,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             let done: std.sync.Channel<Done> = std.sync.Channel.unbounded()
             defer std.sync.Channel.release(move done)
             let server = Server { conns: Map.new() }
-            let hall = Hall { dir, bin: args[2].clone(), door, library: std.sync.Mutex.new(std.sync.Shared.new(move book)), tokens: std.sync.Mutex.new(0), pen: std.sync.Mutex.new(0), shelf: std.sync.Mutex.new(Shelf { held: Map.new(), back: Map.new() }) }
+            let hall = Hall { dir, bin: args[2].clone(), door, library: std.sync.Mutex.new(std.sync.Shared.new(move book)), tokens: std.sync.Mutex.new(0), pen: std.sync.Mutex.new(0), shelf: std.sync.Mutex.new(Shelf { held: Map.new(), back: Map.new(), pins: Map.new() }) }
             scope {
                 let all = Vec.new()
                 for _ in 0..WORKERS { all.push(fork { work(hall, jobs, done, bell) }) }

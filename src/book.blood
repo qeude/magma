@@ -44,13 +44,29 @@ pub fn open_book(dir: str) -> Book needs { std.sys.Fs } fails { std.sys.IoError,
     Book { settings, catalog, states }
 }
 
-/// Puts a new book in place of the last.
+/// The book for a run, which may read its file of schemas much later: the file stays until `unpin`.
+pub fn Hall.pinned(h: Hall) -> std.sync.Shared<Book> {
+    h.library.with { mut l =>
+        let book = l.share()
+        book.with { b => h.shelf.with { mut s => s.pin(b.catalog.bin) } }
+        book
+    }
+}
+
+/// Puts a new book in place of the last, and removes the files of schemas that no run reads any more.
 pub fn Hall.reopen(h: Hall) -> bool needs { std.sys.Fs } {
-    let b = open_book(h.dir) catch { _ => return false }
-    let fresh = std.sync.Shared.new(move b)
-    let old = h.library.with { mut l => std.mem.replace(mut l, move fresh) }
-    std.sync.Shared.release(move old)
-    true
+    h.library.with { mut l =>
+        let b = open_book(h.dir) catch { _ => return false }
+        let bin = b.catalog.bin.clone()
+        let old = std.mem.replace(mut l, std.sync.Shared.new(move b))
+        std.sync.Shared.release(move old)
+        // Their names follow the clock: one after this is being made.
+        for f in std.sys.Fs.list(h.dir) catch { _ => return true } {
+            let name = f.name.clone()
+            if name.starts_with("catalog.") && name.ends_with(".bin") && name < bin && !h.shelf.with({ mut s => s.pins.contains(name) }) { std.sys.Fs.remove("${h.dir}/$name") ?? () }
+        }
+        true
+    }
 }
 
 fn gather_some(dir: str, door: str, lock: std.sync.Mutex<u64>, all: Vec<Source>, first: u64) -> Vec<Said> needs { Out } {
@@ -98,6 +114,4 @@ pub fn fill(dir: str, door: str, lock: std.sync.Mutex<u64>, missing: bool) needs
     }
     std.sys.Fs.write_atomic("$dir/${c.bin}", file)?
     std.sys.Fs.write_atomic("$dir/catalog.json", std.bytes.of_str(std.json.encode(Kept { bin: c.bin.clone(), tools: c.tools.clone(), states })))?
-    // A run that began with the last catalog may still read it.
-    for f in std.sys.Fs.list(dir)? { if f.name.starts_with("catalog.") && f.name.ends_with(".bin") && f.name != c.bin && f.name != old.bin { std.sys.Fs.remove("$dir/${f.name}") ?? () } }
 }

@@ -10,7 +10,7 @@ pub enum Word { Waits, Yes, No }
 pub struct Held { run: u64, who: str, client: str, path: str, args: str, since: i64, said: Word = .Waits }
 /// Where the next answer of a paused run goes: the request that asked for it.
 pub struct Target { fd: i32, serial: u64, id: str }
-pub struct Shelf { held: Map<str, Held>, back: Map<u64, Target>, next: u64 = 1 }
+pub struct Shelf { held: Map<str, Held>, back: Map<u64, Target>, pins: Map<str, u64>, next: u64 = 1 }
 
 /// Keeps the calls of a run that pauses. Their ids, in order; none when too many wait.
 pub fn Shelf.keep(mut s: Shelf, run: u64, ids: Vec<str>, all: Vec<Held>) -> bool {
@@ -39,6 +39,10 @@ pub fn Shelf.left(s: Shelf, run: u64) -> Vec<str> {
     for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run && h.said is .Waits { out.push(id.clone()) } } }
     out
 }
+
+/// The files of schemas that runs still read, by how many.
+pub fn Shelf.pin(mut s: Shelf, bin: str) { let n = s.pins.lookup(bin) ?? 0; s.pins.insert(bin.clone(), n + 1) }
+pub fn Shelf.unpin(mut s: Shelf, bin: str) { let n = s.pins.lookup(bin) ?? 0; if n > 1 { s.pins.insert(bin.clone(), n - 1) } else { let _ = s.pins.remove(bin) } }
 
 /// The end of a run. Gives the request that had just come for it, if one did: somebody must answer it.
 pub fn Shelf.forget(mut s: Shelf, run: u64) -> Option<Target> {
