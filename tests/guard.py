@@ -181,6 +181,14 @@ def unread():
         b = json.dumps({"id": 1, "method": "tools/call", "params": {"name": "execute", "arguments": {"code": "await tools.fake.a.slow({s:3}) //" + "x" * 3900000}}}).encode(); k = socket.create_connection(("127.0.0.1", s.P)); k.sendall(b"POST /mcp HTTP/1.1\r\nAuthorization: Bearer one\r\nContent-Length: %d\r\n\r\n" % len(b) + b[:3000000]); time.sleep(1); k.sendall(b[3000000:]); return k
     with cf.ThreadPoolExecutor(30) as x: K = list(x.map(heavy, range(30)))
     time.sleep(1); o = s.run("return 1", key="two"); [k.setblocking(False) for k in K]; n = sum(b"too much is on its way" in k.recv(999) for k in select.select(K, [], [], 0)[0]); check("code that waits counts: no more of it for its client, and the others go on", 10 <= n <= 20 and o.get("result") == 1, (n, o)); [k.close() for k in K]
+    def waits(code):
+        b = json.dumps({"id": 1, "method": "tools/call", "params": {"name": "execute", "arguments": {"code": code}}}).encode(); k = socket.create_connection(("127.0.0.1", s.P)); k.settimeout(20); k.sendall(b"POST /mcp HTTP/1.1\r\nAuthorization: Bearer three\r\nContent-Length: %d\r\n\r\n" % len(b) + b); return k
+    size = (67108864 - 8000) // 40 - 130; K = [waits("return (await tools.fake.a.slow({s:3})).ok") for _ in range(8)]; time.sleep(.4)
+    K += [waits("//" + "x" * size + "\nreturn 1") for _ in range(40)]; time.sleep(.5); K[-1].sendall(b"POST /mcp HTTP/1.1\r\nAuthorization: Bearer three\r\nContent-Length: 1000000\r\n\r\n" + b"y" * 70000); n = 0
+    for k in K[8:]:
+        try: n += b"HTTP/1.1 200" in k.recv(999)
+        except OSError: break
+    check("a client with all that it may have on its way still gets its answers", n == 40, n); [k.close() for k in K]
     a = rss(s); r = s.run("const r = await tools.fake.a.echo({dense: 1}); return r.ok || r.error.message", key="two"); hw = next(int(l.split()[1]) for l in open(f"/proc/{s.p.pid}/status") if l.startswith("VmHWM")) // 1024; check("a source's answer with too many values is refused", "too much in it" in str(r), (r, a, hw))
     return s
 def left():

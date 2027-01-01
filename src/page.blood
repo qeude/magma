@@ -264,7 +264,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
         let fresh = tools.filter { t => !t.fresh.is_empty() }
         if !fresh.is_empty() { v.section(class: "panel") { v =>
             v.h2 { v => say(mut v, "New or changed since you last looked") }
-            v.p(class: "sub") { v => say(mut v, "They ask first until you have seen them, except for clients whose rules let them go.") }
+            v.p(class: "sub") { v => say(mut v, "They ask first until you have seen them, except for profiles whose rules let them go.") }
             v.ul(class: "tools") { v => for t in fresh { v.li { v => { v.code { v => say(mut v, b.label(t)) }; v.span(class: "warn") { v => say(mut v, if t.fresh == "new" { "  new" } else { "  no longer said to destroy or change anything" }) }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
             post(mut v, "/sources/seen", "acts") { v => { hidden(mut v, "name", s.name); for t in fresh { hidden(mut v, "tool", b.label(t)) }; send(mut v, "I have seen them", "first") } }
         } }
@@ -272,7 +272,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
         let silent = tools.filter { t => t.says == "silent" || t.says.is_empty() }
         if !silent.is_empty() && !b.settings.profiles.is_empty() { v.details(class: "panel") { v =>
             v.summary { v => say(mut v, "${some(silent.len(), "tool asks", "tools ask")} first because Magma does not know from this source what they do") }
-            v.p(class: "sub") { v => say(mut v, "Choose those that only read, or that you trust, and the client that may use them without your approval.") }
+            v.p(class: "sub") { v => say(mut v, "Choose those that only read, or that you trust, and the profile that may use them without your approval.") }
             post(mut v, "/sources/allow", "fields") { v =>
                 hidden(mut v, "name", s.name)
                 v.ul(class: "tools") { v => for t in silent { v.li { v =>
@@ -281,7 +281,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
                     let free = b.settings.profiles.filter({ p => covers(p.risky, path) }).map({ p => p.name.clone() })
                     v.p { v => say(mut v, if free.is_empty() { first(t.about, 240) } else { "Goes without asking for ${std.text.join(free, ", ")}. ${first(t.about, 240)}" }) }
                 } } }
-                v.label(class: "field") { v => { v.span { v => say(mut v, "Client") }; v.select { v => { v.attr("name", "client"); for p in b.settings.profiles { v.option(p.name, p.name, false) } } } } }
+                v.label(class: "field") { v => { v.span { v => say(mut v, "Profile") }; v.select { v => { v.attr("name", "client"); for p in b.settings.profiles { v.option(p.name, p.name, false) } } } } }
                 v.div(class: "acts") { v => send(mut v, "Let it use them without asking", "first") }
             }
         } }

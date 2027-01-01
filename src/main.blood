@@ -137,7 +137,7 @@ fn Server.pump(mut s: Server, h: Hall, jobs: std.sync.Channel<Job>) {
         let i: u64 = 0
         while i < s.queue.len() && x.runs.len() + 1 < WORKERS {
             // Nor does one that does not read its answers get more of them.
-            if x.busy(s.queue[i].who.key) >= RUNS || s.luggage(x, s.queue[i].who.key) > LUGGAGE { i += 1; continue }
+            if x.busy(s.queue[i].who.key) >= RUNS || s.unread(s.queue[i].who.key) > LUGGAGE { i += 1; continue }
             let .Some(j) = s.queue.try_remove(i) else { return }
             x.next += 1
             j.run = x.next
@@ -156,6 +156,9 @@ fn Server.at_work(s: Server, who: str) -> (u64, u64) {
 
 /// The bytes of a client: its connections here, its code that waits, and that of its runs.
 fn Server.luggage(s: Server, x: Shelf, who: str) -> u64 { let n = x.load(who); for j in s.queue { if j.who.key == who { n += j.code.len() } }; for fd in s.conns.keys() { if s.conns.get_view(fd) is .Some(c) { if c.who == who { n += c.inbox.len() + c.outbox.len() } } }; n }
+
+/// The bytes of the answers that a client has not read. What waits for its runs is not in it: that leaves only once they have run.
+fn Server.unread(s: Server, who: str) -> u64 { let n: u64 = 0; for fd in s.conns.keys() { if s.conns.get_view(fd) is .Some(c) { if c.who == who { n += c.outbox.len() } } }; n }
 
 /// Answers one request, or hands its code to a worker.
 fn take(h: Hall, mut s: Server, r: Request, fd: i32, mut c: Conn, front: std.sync.Channel<Job>) needs { std.sys.Clock } {

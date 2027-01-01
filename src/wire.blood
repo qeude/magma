@@ -65,9 +65,11 @@ pub fn parse_request(rx: [u8]) -> Parsed {
 
 /// How many bytes of the first request of `rx` are still to come, once its head is here and `parse_request` has found it right.
 pub fn lacking(rx: [u8]) -> u64 {
-    let head = std.text.from_utf8_lossy(rx[..std.num.min(rx.len(), MAX_HEAD)])
-    let end = (head.find("\r\n\r\n") ?? return 0) + 4
-    let size = std.num.parse_u64(header(head[..end].clone(), "content-length")) ?? 0
+    // On the bytes as they came: what is not UTF-8 is longer once read as text.
+    let end: u64 = 0
+    for i in 3..std.num.min(rx.len(), MAX_HEAD) { if rx[i] == '\n' && rx[i - 1] == '\r' && rx[i - 2] == '\n' && rx[i - 3] == '\r' { end = i + 1; break } }
+    if end == 0 { return 0 }
+    let size = std.num.parse_u64(header(std.text.from_utf8_lossy(rx[..end]), "content-length")) ?? 0
     if end + size > rx.len() { end + size - rx.len() } else { 0 }
 }
 
