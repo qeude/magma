@@ -5,7 +5,7 @@ pub bundle Out = { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock }
 /// `status` 0: no answer, and `body` says why.
 pub struct Heard { status: u64, session: str, body: str }
 /// What a source answered: the JSON of its result, or why there is none. `session` is to be sent with the next question.
-pub struct Said { result: std.json.Value, trouble: str, session: str }
+pub struct Said { result: std.json.Value, trouble: str, session: str, status: u64 = 0 }
 pub struct Letter { method: str, url: str, heads: Vec<str>, body: str }
 
 const SPEAKS: str = "2025-06-18"
@@ -86,7 +86,7 @@ fn silence(s: Source, h: Heard) -> str { if h.status == 0 { "${s.name}: ${h.body
 fn greet(door: str, s: Source, token: str) -> Said needs { Out } {
     if !s.command.is_empty() { return Said { result: .Null, trouble: "", session: "-" } }
     let h = carry(door, [letter(s, token, "", question(1, "initialize", "{\"protocolVersion\":\"$SPEAKS\",\"capabilities\":{},\"clientInfo\":{\"name\":\"magma\",\"version\":\"0.1\"}}"))])[0].clone()
-    if member(message(h.body), "result").is_null() { return Said { result: .Null, trouble: silence(s, h), session: "" } }
+    if member(message(h.body), "result").is_null() { return Said { result: .Null, trouble: silence(s, h), session: "", status: h.status } }
     let _ = carry(door, [letter(s, token, h.session, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")])
     Said { result: .Null, trouble: "", session: if h.session.is_empty() { "-" } else { h.session.clone() } }
 }
@@ -159,9 +159,18 @@ pub struct Token { access: str, expires: i64, refresh: str, url: str, client: st
 
 fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
 
-/// The token of a source, renewed when it is about to end; "" when it has none. Callers hold the lock: two renewals at once could void both.
+/// The token of a source, renewed when it is about to end; "" when it has none. Two renewals at once could void both: callers hold the lock
+/// of this process, and a renewal holds the file's, since another process asks for the tools.
 fn token_of(door: str, dir: str, s: Source) -> str needs { Out } {
     if !s.oauth { return "" }
+    let t = std.json.decode<Token>(std.sys.Fs.read_text("$dir/tokens/${s.name}.json") catch { _ => return "" }) catch { _ => return "" }
+    if t.expires > now() + 60 || t.refresh.is_empty() { return t.access }
+    let held = std.sys.Fs.lock_path("$dir/tokens/${s.name}.lock") catch { _ => return t.access }
+    defer std.sys.Fs.Lock.release(move held)
+    renewed(door, dir, s)
+}
+
+fn renewed(door: str, dir: str, s: Source) -> str needs { Out } {
     let file = "$dir/tokens/${s.name}.json"
     let t = std.json.decode<Token>(std.sys.Fs.read_text(file) catch { _ => return "" }) catch { _ => return "" }
     if t.expires > now() + 60 || t.refresh.is_empty() { return t.access }
@@ -217,10 +226,11 @@ pub fn ask_all(door: str, dir: str, lock: std.sync.Mutex<u64>, all: Vec<Query>, 
     for k in 0..sent.len() {
         let i = sent[k]
         let s = all[i].source.clone()
-        if !all[i].route.is_empty() { out[i] = read_rest(s, heard[k]); continue }
+        if !all[i].route.is_empty() { out[i] = read_rest(s, heard[k]); out[i].status = heard[k].status; continue }
         let session = out[i].session.clone()
         if again && session != "-" && (heard[k].status == 404 || heard[k].status == 400) { let q = all[i].clone(); q.session = ""; gone.push(q); places.push(i); continue }
         out[i] = read(s, heard[k], session)
+        out[i].status = heard[k].status
     }
     if !gone.is_empty() {
         let found = ask_all(door, dir, lock, gone, false)

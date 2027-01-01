@@ -1,0 +1,26 @@
+/// What was done: a line of JSON for each call, in DIR/journal.jsonl. The arguments are not written.
+namespace magma
+
+const PAGE: u64 = 5000000   // bytes, after which the journal becomes journal.1.jsonl
+
+@derive(std.Json)
+pub struct Note { at: i64, client: str, what: str, how: str, ms: u64 = 0, why: str = "" }
+
+pub fn today() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// Adds lines. A journal that cannot be written does not stop the calls.
+pub fn write_notes(h: Hall, all: Vec<Note>) needs { std.sys.Fs } {
+    if all.is_empty() { return }
+    let text = std.bytes.Bytes.new()
+    for n in all { text.push_str("${std.json.encode(n)}\n") }
+    let file = "${h.dir}/journal.jsonl"
+    h.pen.with { mut _n =>
+        try {
+            let fd = std.sys.Fs.open(file, .Append)?
+            let size = std.sys.Fs.size(fd) ?? 0
+            let wrote = try { std.sys.Fs.write_all(fd, text.view_of())?; true } catch { _ => false }
+            std.sys.Fs.close_quiet(move fd)
+            if wrote && size > PAGE { std.sys.Fs.rename(file, "${h.dir}/journal.1.jsonl")? }
+        } catch { std.sys.IoError { .. } => () }
+    }
+}
