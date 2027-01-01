@@ -295,6 +295,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() == 3 && (args[0] == "gather" || args[0] == "gather-missing") {
+            provide { Limits } { stay_small() }
             return try {
                 let lock: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
                 defer { let _ = std.sync.Mutex.into_inner(move lock) }

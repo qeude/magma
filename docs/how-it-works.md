@@ -41,7 +41,7 @@ This is why Magma takes about 4 MB at rest.
 |---|---|
 | The agent, misled by what it read | it has the rights of its profile, and no more. It has no key to give away. What you must approve waits for you |
 | The code it writes | it is in a process with no network and no files, for 20 seconds of computing |
-| A source | its answers are data, with a limit of size. It can lie in what its tools say of themselves, which an agent reads |
+| A source | its answers are data, with a limit of size. The process that asks for its tools has a limit of memory of its own, and its end does not stop the server. One on the internet cannot lead Magma [into your network](sources.md#on-your-network-or-on-the-internet). It can lie in what its tools say of themselves, which an agent reads |
 | Somebody on your network | Magma listens on 127.0.0.1 only |
 | A page that an agent keeps | it is shown without scripts, network or your session |
 
