@@ -27,4 +27,5 @@ COPY --from=files / /opt/magma/
 USER node
 VOLUME /data
 EXPOSE 4790
-CMD ["/opt/magma/magma", "serve", "/data", "/opt/magma"]
+# Inside a container it must listen to all: what is open outside is for `docker run -p` to say.
+CMD ["/opt/magma/magma", "serve", "/data", "/opt/magma", "0.0.0.0"]
