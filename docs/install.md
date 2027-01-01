@@ -15,6 +15,8 @@ cat ~/magma/data/setup-code
 
 Then open `http://127.0.0.1:4790/`.
 
+The service closes Magma in: it sees the system, and of your home `~/magma` only. [Local servers](sources.md#local-servers) says what to do for a program that is elsewhere.
+
 To check who built an archive: `gh attestation verify magma-*.tar.gz -R qeude/magma`.
 
 ## From other machines
@@ -26,6 +28,8 @@ tailscale serve --bg 4790
 ```
 
 Then put that address in `url`, in `settings.json`, and restart Magma: sign-ins come back there.
+
+Give the whole of Magma only to what writes `X-Forwarded-For` itself, as `tailscale serve` does. Something that passes bytes on without it should let through `/mcp` alone.
 
 ## Settings
 
@@ -57,7 +61,7 @@ Then run the first command of the README again. The settings are in the volume a
 
 ## Back up
 
-Copy the folder of Magma: `settings.json`, `admin.json`, `tokens/`, `rest/` and `pages/` are what cannot be made again. They hold keys: keep the copy in a safe place.
+Copy the folder of Magma: `settings.json`, `admin.json`, `known.json`, `tokens/`, `rest/` and `pages/` are what cannot be made again. They hold keys: keep the copy in a safe place.
 
 ```sh
 docker run --rm -v magma:/data:ro --entrypoint tar ghcr.io/qeude/magma -C /data -cz . > magma.tar.gz

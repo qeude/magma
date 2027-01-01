@@ -1,38 +1,80 @@
-/// The calls that wait for the user, and the runs that wait for them.
+/// The runs that have a worker, and the calls of theirs that wait for the user.
 namespace magma
 
 pub const KEPT: u64 = 3600000000000   // ns a call waits for the user
+pub const RUNS: u64 = 8               // runs of one client that go on at once, without those that wait
 const PAUSED: u64 = 24                // runs that may wait at once: the other workers stay free
+const THEIRS: u64 = 12                // the same, for one client
 const ASKED: u64 = 50                 // calls that one run may leave waiting at once
 const BEFORE: u64 = 200               // answered calls of one run whose ids stay known
+const HEFT: u64 = 1048576            // bytes of one call that waits, where each of its lines counts for LINE
+const LINE: u64 = 100
+const LOAD: u64 = 4 * HEFT           // the same, for the calls of one client that wait
+const WHOLE: u64 = 16 * HEFT         // and for all
 
 pub enum Word { Waits, Yes, No }
-/// A call kept as it was asked.
-pub struct Held { run: u64, who: str, client: str, path: str, args: str, since: i64, said: Word = .Waits }
+/// A call kept as it was asked. `order`: its place among all that were ever kept. `sends`: what an HTTP API would get. `unsent`: the arguments that are not in it.
+/// `page`: the user answered on the web page.
+pub struct Held { run: u64, who: str, client: str, path: str, args: str, since: i64, said: Word = .Waits, page: bool = false, order: u64 = 0, size: u64 = 0, sends: str = "", unsent: Vec<str> = [] }
 /// Where the next answer of a paused run goes: the request that asked for it.
 pub struct Target { fd: i32, serial: u64, id: str, at: u64 }
-pub struct Shelf { held: Map<str, Held>, back: Map<u64, Target>, pins: Map<str, u64>, next: u64 = 1 }
+/// A run that has a worker. `serial`: the connection that began it. `going`: it is not waiting for anybody. `paused`: it has waited once: its client can come back to it, by the id of a call.
+/// `size`: the bytes of its code. `over`: only its result is left. `gone`: nobody will ask for it any more.
+pub struct Going { who: str, serial: u64, size: u64 = 0, going: bool = true, paused: bool = false, over: bool = false, gone: bool = false }
+/// What the user said of a call.
+pub struct Verdict { yes: bool, page: bool }
+pub struct Shelf { held: Map<str, Held>, back: Map<u64, Target>, pins: Map<str, u64>, runs: Map<u64, Going>, next: u64 = 1, order: u64 = 0 }
 
-/// Keeps the calls of a run that pauses. Their ids, in order; none when too many wait.
-pub fn Shelf.keep(mut s: Shelf, run: u64, ids: Vec<str>, all: Vec<Held>) -> bool {
-    let runs: Vec<u64> = []
-    for h in s.held.values() { if !runs.contains(h.run) { runs.push(h.run) } }
-    if all.len() > ASKED || !runs.contains(run) && runs.len() >= PAUSED { return false }
+/// What a call costs while it waits.
+pub fn burden(args: str, v: std.json.Value) -> u64 { args.len() + LINE * lines_in(v) }
+
+/// How many runs of a client have a worker and do not wait.
+pub fn Shelf.busy(s: Shelf, who: str) -> u64 { let n: u64 = 0; for r in s.runs.keys() { if s.runs.get_view(r) is .Some(g) { if g.going && g.who == who { n += 1 } } }; n }
+
+/// The bytes of the code of a client's runs.
+pub fn Shelf.load(s: Shelf, who: str) -> u64 { let n: u64 = 0; for r in s.runs.keys() { if s.runs.get_view(r) is .Some(g) { if g.who == who { n += g.size } } }; n }
+
+fn Shelf.set(mut s: Shelf, run: u64, with: |mut Going| -> ()) { if s.runs.lookup(run) is .Some(x) { let g = x.clone(); with(mut g); s.runs.insert(run, g) } }
+
+/// Keeps the calls of a run that pauses. Why not, when too much waits already.
+pub fn Shelf.keep(mut s: Shelf, run: u64, ids: Vec<str>, all: Vec<Held>) -> str {
+    let many = "too many calls already wait for the user: ask for fewer at once"
+    if all.len() > ASKED { return many }
+    let who = all[0].who.clone()
+    let size = all.fold(0u64, { n, h => n + h.size })
+    let (mine, whole): (u64, u64) = (size, size)
+    for id in s.held.keys() { if s.held.get_view(id) is .Some(h) { if h.said is .Waits { whole += h.size; if h.who == who { mine += h.size } } } }
+    if mine > LOAD || whole > WHOLE { return "the calls that already wait for the user are too long together: ask again once they are answered" }
+    // A run that has waited once keeps its place until its end.
+    let kept = if s.runs.get_view(run) is .Some(g) { g.paused } else { false }
+    if !kept {
+        let (theirs, every): (u64, u64) = (0, 0)
+        let (old, any): (u64, u64) = (0, 0)
+        for r in s.runs.keys() { if s.runs.get_view(r) is .Some(g) { if g.paused && !g.gone { every += 1; if g.over && (any == 0 || r < any) { any = r }; if g.who == who { theirs += 1; if g.over && (old == 0 || r < old) { old = r } } } } }
+        if theirs >= THEIRS || every >= PAUSED {
+            // A result that nobody came back for gives its place: one of this client, or of anybody when it is the places of all that are taken.
+            if old == 0 && theirs < THEIRS { old = any }
+            if old == 0 { return many }
+            s.set(old, { mut g => g.gone = true })
+        }
+    }
+    s.set(run, { mut g => { g.going = false; g.paused = true } })
     // Those it asked before are answered. Their ids stay known, for a request that comes late for what followed them.
     let old: Vec<(i64, str)> = []
-    for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run { let y = h.clone(); y.args = ""; old.push((y.since, id.clone())); s.held.insert(id.clone(), y) } } }
+    for id in s.held.keys() { if s.held.get_view(id) is .Some(h) { if h.run == run { old.push((h.since, id.clone())) } } }
+    for x in old { if s.held.lookup(x.1) is .Some(h) { let y = h.clone(); y.args = ""; y.size = 0; s.held.insert(x.1.clone(), y) } }
     old.sort_by({ a, b => a.0.cmp(b.0) })
     if old.len() > BEFORE { for x in old[..old.len() - BEFORE].to_vec() { let _ = s.held.remove(x.1) } }
-    for i in 0..ids.len() { s.held.insert(ids[i].clone(), all[i].clone()) }
-    true
+    for i in 0..ids.len() { s.order += 1; let y = all[i].clone(); y.order = s.order; s.held.insert(ids[i].clone(), y) }
+    ""
 }
 
 /// What the user said of these calls, once they have answered all.
-pub fn Shelf.verdict(s: Shelf, ids: Vec<str>) -> Option<Vec<bool>> {
-    let out: Vec<bool> = []
+pub fn Shelf.verdict(s: Shelf, ids: Vec<str>) -> Option<Vec<Verdict>> {
+    let out: Vec<Verdict> = []
     for id in ids {
-        let .Some(h) = s.held.lookup(id) else { return .None }
-        match h.said { .Waits => return .None, .Yes => out.push(true), .No => out.push(false) }
+        let .Some(h) = s.held.get_view(id) else { return .None }
+        match h.said { .Waits => return .None, .Yes => out.push(Verdict { yes: true, page: h.page }), .No => out.push(Verdict { yes: false, page: h.page }) }
     }
     .Some(out)
 }
@@ -40,19 +82,30 @@ pub fn Shelf.verdict(s: Shelf, ids: Vec<str>) -> Option<Vec<bool>> {
 /// The calls of a run still without an answer.
 pub fn Shelf.left(s: Shelf, run: u64) -> Vec<str> {
     let out: Vec<str> = []
-    for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run && h.said is .Waits { out.push(id.clone()) } } }
+    for id in s.held.keys() { if s.held.get_view(id) is .Some(h) { if h.run == run && h.said is .Waits { out.push(id.clone()) } } }
     out
 }
+
+/// Whether nobody will read what this run gives.
+pub fn Shelf.lost(s: Shelf, run: u64) -> bool { if s.runs.get_view(run) is .Some(g) { g.gone } else { false } }
+/// The user has answered: the run goes on.
+pub fn Shelf.wake(mut s: Shelf, run: u64) { s.set(run, { mut g => g.going = true }) }
+/// The run has its result.
+pub fn Shelf.finish(mut s: Shelf, run: u64) { s.set(run, { mut g => { g.going = false; g.over = true } }) }
 
 /// The files of schemas that runs still read, by how many.
 pub fn Shelf.pin(mut s: Shelf, bin: str) { let n = s.pins.lookup(bin) ?? 0; s.pins.insert(bin.clone(), n + 1) }
 pub fn Shelf.unpin(mut s: Shelf, bin: str) { let n = s.pins.lookup(bin) ?? 0; if n > 1 { s.pins.insert(bin.clone(), n - 1) } else { let _ = s.pins.remove(bin) } }
 
-/// The connection `serial` is closed.
-pub fn Shelf.leave(mut s: Shelf, serial: u64) { for run in s.back.keys() { if s.back.lookup(run) is .Some(t) { if t.serial == serial { let _ = s.back.remove(run) } } } }
+/// The connection `serial` is closed. A run that it began ends too, unless its client can come back to it.
+pub fn Shelf.leave(mut s: Shelf, serial: u64) {
+    for run in s.back.keys() { if s.back.lookup(run) is .Some(t) { if t.serial == serial { let _ = s.back.remove(run) } } }
+    for run in s.runs.keys() { s.set(run, { mut g => if g.serial == serial && !g.paused { g.gone = true } }) }
+}
 
 /// The end of a run. Gives the request that had just come for it, if one did: somebody must answer it.
 pub fn Shelf.forget(mut s: Shelf, run: u64) -> Option<Target> {
     for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run { let _ = s.held.remove(id) } } }
+    let _ = s.runs.remove(run)
     s.back.remove(run)
 }

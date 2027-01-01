@@ -1,0 +1,227 @@
+/// What a call holds: whether it can be sent as it was asked, whether a rule names it, and how the user sees it.
+namespace magma
+
+/// Whether an object in it names a member twice: sources do not agree on which one counts.
+pub fn twice(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => {
+            let all: Vec<str> = []
+            for i in 0..keys.len() { all.push(keys[i].clone()) }
+            all.sort()
+            for i in 1..all.len() { if all[i] == all[i - 1] { return true } }
+            for i in 0..values.len() { if twice(values[i]) { return true } }
+            false
+        },
+        .List { items } => { for i in 0..items.len() { if twice(items[i]) { return true } }; false },
+        _ => false,
+    }
+}
+
+/// How many lines the user would read.
+pub fn lines_in(v: std.json.Value) -> u64 {
+    let n: u64 = 1
+    match v {
+        .Object { keys: _, values } => for i in 0..values.len() { n += lines_in(values[i]) },
+        .List { items } => for i in 0..items.len() { n += lines_in(items[i]) },
+        _ => (),
+    }
+    n
+}
+
+/// How many values this JSON has, or a few more: each costs far more memory than its text.
+fn values_in(text: [u8]) -> u64 {
+    let n: u64 = 0
+    let inside = false
+    let skip = false
+    for i in 0..text.len() {
+        let c = text[i]
+        if skip { skip = false } else if inside { if c == '\\' { skip = true } else if c == '"' { inside = false } }
+        else if c == '"' { inside = true } else if c == ',' || c == '[' || c == '{' { n += 1 }
+    }
+    n
+}
+pub fn crowded(text: [u8], most: u64) -> bool { values_in(text) > most }
+
+// ---- rules ----
+
+/// Some sources also take a list or an object as the text of its JSON: a rule looks into it too.
+fn opened(s: str) -> std.json.Value { let t = s.trim(); if t.starts_with("{") || t.starts_with("[") { std.json.Value.parse(t) catch { _ => .Null } } else { .Null } }
+
+/// Whether `v` gives `name`, as in `to` or `body.labels`, or `value` under it. Lists are looked through. Letter case does not count, as it does not for some sources.
+fn gives(v: std.json.Value, name: str, value: Option<str>) -> bool {
+    match v {
+        .List { items } => { for i in 0..items.len() { if gives(items[i], name, value) { return true } }; false },
+        .Str { value: s } => { let o = opened(s); !o.is_null() && gives(o, name, value) },
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let n = keys[i].len()
+                if std.text.eq_ignore_ascii_case(keys[i], name) && hits(values[i], value) { return true }
+                if name.len() > n && std.bytes.of_str(name)[n] == '.' && std.text.eq_ignore_ascii_case(name[..n], keys[i]) && gives(values[i], name[n + 1..], value) { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+fn hits(v: std.json.Value, value: Option<str>) -> bool {
+    // Given but empty, it asks for nothing.
+    let .Some(w) = value else { return !v.is_null() && !(v.is_array() && v.len() == 0) }
+    match v {
+        .List { items } => { for i in 0..items.len() { if hits(items[i], value) { return true } }; false },
+        .Str { value: s } => std.text.eq_ignore_ascii_case(s, w) || { let o = opened(s); o.is_array() && hits(o, value) },
+        _ => std.text.eq_ignore_ascii_case(v.encode(), w),
+    }
+}
+
+/// Whether the arguments fall under what a rule says after its `?`: NAME, or NAME=VALUE.
+pub fn named(rule: str, args: std.json.Value) -> bool {
+    if gives(args, rule, .None) { return true }
+    let eq = rule.find("=") ?? return false
+    gives(args, rule[..eq], .Some(rule[eq + 1..].clone()))
+}
+
+// ---- HTTP APIs ----
+
+/// The names that the address of a route takes, as `rest` reads them.
+fn spots(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let left = path.clone()
+    while left.contains("{") {
+        let a = left.find("{") ?? 0
+        let b = left.find("}") ?? a
+        if b <= a { break }
+        out.push(left[a + 1..b].clone())
+        left = left[b + 1..].clone()
+    }
+    out
+}
+
+/// Why `rest` would not send exactly these arguments; "" when it would. Asked before the user is.
+pub fn unsendable(route: str, args: std.json.Value) -> str {
+    let r = std.json.decode<Route>(route) catch { _ => return "this tool cannot be read" }
+    let known: Vec<str> = r.query.clone()
+    for k in r.header {
+        known.push(k.clone())
+        let v = member(args, k)
+        if !v.is_null() && steers(k) { return "`$k` would change the method, the host or the connection, and is never sent: leave it out" }
+        if !v.is_null() && (odd(k) || odd(std.text.join(parts(v), ","))) { return "`$k` is sent as a header, and holds a line end or another control character" }
+    }
+    for spot in spots(r.path) {
+        let open = spot.starts_with("+")
+        let name: str = if open { spot[1..].clone() } else { spot.clone() }
+        known.push(name.clone())
+        let v = member(args, name)
+        if v.is_null() { return "`$name` is missing: it is a part of the address" }
+        let all = parts(v)
+        if all.is_empty() || all.any({ p => p.is_empty() }) { return "`$name` is empty: it is a part of the address" }
+        for p in all { let steps: Vec<str> = if open { p.split("/") } else { [p.clone()] }; for step in steps { if step == "." || step == ".." { return "`$name` cannot be `$step`: it is a part of the address" } } }
+    }
+    if r.body { known.push("body") }
+    if args is .Object { keys, values: _ } { for i in 0..keys.len() { if !known.contains(keys[i]) { return "this tool has no argument `${first(keys[i], 80)}`: tools.describe.tool() gives those it has" } } }
+    ""
+}
+
+/// The arguments that change nothing in what is sent: given as null, or empty where that is not written.
+pub fn unsent(route: str, args: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let r = std.json.decode<Route>(route) catch { _ => return out }
+    if args is .Object { keys, values } { for i in 0..keys.len() {
+        let k = keys[i].clone()
+        let by = ""
+        for w in r.ways { if w.name == k { by = w.by.clone() } }
+        let none = values[i].len() == 0 && (values[i].is_array() && (by.is_empty() || by == "spread" || by == "deep") || values[i].is_object() && (by == "spread" || by == "deep"))
+        // libcurl leaves out a header without a value.
+        if values[i].is_null() || r.query.contains(k) && none || r.header.contains(k) && std.text.join(parts(values[i]), ",").trim().is_empty() { out.push(k) }
+    } }
+    out
+}
+
+// ---- what the user reads ----
+
+/// What a schema says of one argument.
+enum Part { Free, Unknown, Known { schema: std.json.Value } }
+
+fn follow(root: std.json.Value, to: str) -> std.json.Value {
+    if !to.starts_with("#/") { return .Null }
+    let at = root.clone()
+    for p in to[2..].clone().split("/") { at = member(at, p.replace("~1", "/").replace("~0", "~")) }
+    at
+}
+
+/// The argument `key` in the schema `s`. `fuel`: how much is still looked at, since a source may send a maze.
+fn part_of(root: std.json.Value, s: std.json.Value, key: str, mut fuel: u64) -> Part {
+    if !s.is_object() || fuel == 0 { return .Free }
+    fuel -= 1
+    let to = words(s, "$$ref")
+    if !to.is_empty() { return part_of(root, follow(root, to), key, mut fuel) }
+    let all = member(s, "properties")
+    if all.get_view(key) is .Some(x) { return .Known { schema: x.to_owned() } }
+    let free = !all.is_object()
+    for w in ["allOf", "anyOf", "oneOf"][..].to_vec() {
+        let l = member(s, w)
+        for i in 0..l.len() { match part_of(root, l.at(i) ?? .Null, key, mut fuel) { .Known { schema } => return .Known { schema: schema.clone() }, .Unknown => free = false, .Free => () } }
+    }
+    let more = member(s, "additionalProperties")
+    if more.is_object() { return .Known { schema: more } }
+    if more.as_bool() is .Some(b) { return if b { .Free } else { .Unknown } }
+    if free || !member(s, "patternProperties").is_null() { .Free } else { .Unknown }
+}
+/// What a schema says of the parts of a list.
+fn items_of(root: std.json.Value, s: std.json.Value, mut fuel: u64) -> std.json.Value {
+    if !s.is_object() || fuel == 0 { return .Null }
+    fuel -= 1
+    let to = words(s, "$$ref")
+    if !to.is_empty() { return items_of(root, follow(root, to), mut fuel) }
+    let one = member(s, "items")
+    if one.is_object() { return one }
+    for w in ["allOf", "anyOf", "oneOf"][..].to_vec() { let l = member(s, w); for i in 0..l.len() { let x = items_of(root, l.at(i) ?? .Null, mut fuel); if x.is_object() { return x } } }
+    .Null
+}
+
+/// One line of a waiting call. `label`: where the value is, which the agent chose. All the others are Magma's own words, and the page shows them apart:
+/// `kind` of value, `text` that a mail in base64 stands for, `mark` on an argument that is not what it seems.
+pub struct Fact { label: str, kind: str, value: str, text: str = "", mark: str = "" }
+
+/// What a tool takes, as its source describes it. `unsent`: what this call gives and Magma leaves out.
+pub struct Shape { root: std.json.Value, unsent: Vec<str>, fuel: u64 = 100000 }
+
+/// Whether the source says which arguments the tool takes.
+pub fn Shape.silent(s: Shape) -> bool { let fuel: u64 = 1000; part_of(s.root, s.root, "", mut fuel) is .Free }
+
+fn simple(k: str) -> bool { for c in std.bytes.of_str(k) { if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return false } }; !k.is_empty() }
+
+/// The values of `v`, a line each, so that nothing of them is out of sight. `s`: its own schema.
+pub fn facts(label: str, v: std.json.Value, s: std.json.Value, mark: str, mut shape: Shape, mut out: Vec<Fact>) {
+    match v {
+        .Object { keys, values } => {
+            if keys.len() == 0 { out.push(Fact { label: label.clone(), kind: "empty object", value: "{}", mark: mark.clone() }) }
+            for i in 0..keys.len() {
+                let k = keys[i].clone()
+                // A name that could pass for something else is in quotes.
+                let at = if !simple(k) { "$label[${quote(k)}]" } else if label.is_empty() { k.clone() } else { "$label.$k" }
+                let fuel = shape.fuel
+                let part = part_of(shape.root, s, k, mut fuel)
+                shape.fuel = fuel
+                let word = if !mark.is_empty() { mark.clone() } else if label.is_empty() && shape.unsent.contains(k) { "not sent" } else if part is .Unknown { "not known to this tool" } else { "" }
+                facts(at, values[i], if part is .Known { schema } { schema } else { .Null }, word, mut shape, mut out)
+            }
+        },
+        .List { items } => {
+            if items.len() == 0 { out.push(Fact { label: label.clone(), kind: "empty list", value: "[]", mark: mark.clone() }) }
+            let fuel = shape.fuel
+            let one = items_of(shape.root, s, mut fuel)
+            shape.fuel = fuel
+            for i in 0..items.len() { facts("$label[$i]", items[i], one, mark, mut shape, mut out) }
+        },
+        .Str { value } => {
+            // A mail is given in base64: what it says is shown first, when it can be read in one way only.
+            let mail = label == "raw" || label.ends_with(".raw")
+            let text = if mail { decoded(value) } else { "" }
+            let word = if mail && text.is_empty() && value.len() > 15 && !value.trim().contains(" ") { "not readable: if it is base64, Magma cannot show what it says" } else { "" }
+            out.push(Fact { label: label.clone(), kind: if value.is_empty() { "empty text" } else { "text" }, value: value.clone(), text, mark: if mark.is_empty() { word } else { mark.clone() } })
+        },
+        .Number { .. } => out.push(Fact { label: label.clone(), kind: "number", value: v.encode(), mark: mark.clone() }),
+        .Bool { .. } => out.push(Fact { label: label.clone(), kind: "true or false", value: v.encode(), mark: mark.clone() }),
+        .Null => out.push(Fact { label: label.clone(), kind: "nothing", value: "null", mark: mark.clone() }),
+    }
+}

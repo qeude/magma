@@ -2,6 +2,10 @@
 # Builds the three helpers in C. Needs libquickjs, libcurl, clang, python3, and bun for the part that removes TypeScript's types.
 set -eu
 cd "$(dirname "$0")"; python3 look.py; B=../build/runner; mkdir -p $B
+# The code of agents runs in QuickJS, whose older versions have known holes in their memory: none older than the Dockerfile's.
+want=$(sed -n 's/^ARG .*QUICKJS=\([0-9-]*\).*/\1/p' ../Dockerfile); have=$(qjsc -h 2>&1 | sed -n 's/.*version \([0-9-]*\).*/\1/p' | head -n 1)
+[ -z "${QUICKJS:-}" ] || [ "$(cat "$QUICKJS/quickjs/VERSION")" = "$have" ] || { echo "build.sh: qjsc is $have, and QUICKJS has $(cat "$QUICKJS/quickjs/VERSION"): put $QUICKJS/quickjs first in PATH" >&2; exit 1; }
+[ -n "$want" ] && [ "$(echo "${have:-0}" | tr -d -)" -ge "$(echo "$want" | tr -d -)" ] || { echo "build.sh: QuickJS $want or later is needed, and this is ${have:-unknown}. CONTRIBUTING.md says how to build it." >&2; exit 1; }
 [ -d node_modules/yaml ] || bun install --silent --frozen-lockfile
 for f in strip describe; do bun build $f.js --minify --format=iife --outfile=$B/$f.js >/dev/null; done
 qjsc -s -s -c -N prelude -o $B/prelude.h prelude.js

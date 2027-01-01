@@ -1,7 +1,9 @@
 // Runs one piece of an agent's code, then exits. First line of stdin: the code, as a JSON string. Then one JSON line per message, both ways.
 // With an argument, it reads the description of an API instead: a JSON list, its text and its address.
 // Before the agent's code starts, the process loses every right but reading, writing and memory.
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -63,9 +65,20 @@ static void load(JSContext *c, const uint8_t *b, size_t n) {
   JSValue v = JS_EvalFunction(c, f); if (JS_IsException(v)) quit("the runner does not start"); JS_FreeValue(c, v);
 }
 
+// Nothing that the server had open stays within reach. Before Linux 5.9 there is no close_range, and some containers refuse it.
+static void alone(void) {
+  if (!close_range(3, ~0u, 0)) return;
+  DIR *d = opendir("/proc/self/fd"); if (!d) quit("the sandbox does not close");
+  for (struct dirent *e; (e = readdir(d));) { int n = atoi(e->d_name); if (n > 2 && n != dirfd(d)) close(n); }
+  closedir(d);
+}
+
+// When memory is short, the system ends this process and not the server.
+static void expendable(void) { int f = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC); if (f >= 0) { if (write(f, "1000", 4) < 0) {} close(f); } }
+
 static void jail(size_t room) {
   struct rlimit m = { room, room }, none = { 0, 0 }, cpu = { 30, 30 };
-  setrlimit(RLIMIT_AS, &m); setrlimit(RLIMIT_CORE, &none); setrlimit(RLIMIT_CPU, &cpu);
+  if (setrlimit(RLIMIT_AS, &m) || setrlimit(RLIMIT_CORE, &none) || setrlimit(RLIMIT_CPU, &cpu)) quit("the sandbox does not close");
 #if defined(__x86_64__)
   const unsigned arch = AUDIT_ARCH_X86_64;
 #elif defined(__aarch64__)
@@ -89,7 +102,7 @@ static void jail(size_t room) {
 
 int main(int n_args, char **args) {
   int describes = n_args > 1;
-  close_range(3, ~0u, 0);
+  alone(); expendable();
   JSRuntime *r = JS_NewRuntime(); JS_SetMemoryLimit(r, describes ? 768u << 20 : 128u << 20); JS_SetMaxStackSize(r, 1u << 20); JS_SetInterruptHandler(r, tired, NULL);
   JSContext *c = JS_NewContext(r); JSValue g = JS_GetGlobalObject(c);
   JS_SetPropertyStr(c, g, "__send", JS_NewCFunction(c, js_send, "send", 1));

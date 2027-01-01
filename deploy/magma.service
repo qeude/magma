@@ -8,8 +8,34 @@ ExecStart=%h/magma/bin/magma serve %h/magma/data %h/magma/bin
 Restart=on-failure
 RestartSec=5
 UMask=0077
-NoNewPrivileges=yes
 MemoryMax=1G
+# When memory is short, one run ends, not Magma with all that waits.
+OOMPolicy=continue
+
+# Magma and the local servers that it starts see the system, and of your home these folders only. They write in data/ and in a /tmp of their own.
+# A local server that lives elsewhere in your home needs its folder here: put it in magma/local, or add a line.
+ProtectHome=tmpfs
+BindPaths=%h/magma/data
+BindReadOnlyPaths=%h/magma/bin -%h/magma/local
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=default.target

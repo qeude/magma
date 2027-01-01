@@ -9,7 +9,7 @@ One MCP server in front of many, in Blood and C. An agent is the client and may 
 
 ## Before you finish
 
-Run `python3 tests/check.py` and `python3 tests/sources.py`, side by side. A change in `runner/`, or in what reads requests or answers of sources, also needs `SANITIZE=1 sh runner/build.sh && python3 tests/hostile.py 30`; then build again without `SANITIZE`.
+Run `python3 tests/check.py`, `python3 tests/guard.py` and `python3 tests/sources.py`, side by side. A change in `runner/`, or in what reads requests or answers of sources, also needs `SANITIZE=1 sh runner/build.sh && python3 tests/hostile.py 30`; then build again without `SANITIZE`.
 
 ## What the code does not say
 

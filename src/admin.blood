@@ -3,12 +3,14 @@ namespace magma
 
 const ROUNDS: u32 = 600000
 const STAY: i64 = 2592000   // seconds a browser stays signed in
+const RECALL: i64 = 31536000   // seconds it is known after that
+const BROWSERS: u64 = 50   // that many are known
 
 @derive(std.Json)
 pub struct Pass { hash: str, until: i64 }
-/// DIR/admin.json. `hash`: PBKDF2-SHA-256 of the password, "" until one is chosen.
+/// DIR/admin.json. `hash`: PBKDF2-SHA-256 of the password, "" until one is chosen. `known`: the browsers that gave it once. Strangers who guess cannot close the sign-in to them.
 @derive(std.Json)
-pub struct Lockbox { salt: str = "", hash: str = "", passes: Vec<Pass> = [] }
+pub struct Lockbox { salt: str = "", hash: str = "", passes: Vec<Pass> = [], known: Vec<Pass> = [] }
 /// Wrong passwords in a row, each less than a minute after the last.
 pub struct Miss { n: u64, at: i64 }
 /// `code`: what the first visitor must show, from DIR/setup-code. `misses`: by client, and "" for all. `trips`: the sign-ins that wait for the user to come back.
@@ -35,62 +37,84 @@ pub fn open_admin(dir: str) -> Admin needs { std.sys.Fs, std.sys.Random } fails 
 fn page_of(b: Book) -> str { if b.settings.url.is_empty() { "http://127.0.0.1:${b.settings.port}/" } else if b.settings.url.ends_with("/") { b.settings.url.clone() } else { "${b.settings.url}/" } }
 fn go(where: str) -> Reply { Reply { status: "303 See Other", heads: "Location: $where\r\n" } }
 fn bad(why: str) -> Reply { Reply { status: "400 Bad Request", body: sorry(why) } }
-fn cookie(head: str) -> str { for c in header(head, "cookie").split(";") { let w = c.trim(); if w.starts_with("magma=") { return w[6..].clone() } }; "" }
+fn cookie(head: str, name: str) -> str { for c in header(head, "cookie").split(";") { let w = c.trim(); if w.starts_with("$name=") { return w[name.len() + 1..].clone() } }; "" }
 
-/// A form sent by this very page: the browser says where it comes from.
-fn ours(r: Request) -> bool {
+fn portless(host: str) -> str { if host.starts_with("[") { host.clone() } else { std.text.ascii_lower_str(host[..host.find(":") ?? host.len()].clone()) } }
+/// Whether this name can only mean this machine, its network, or what `url` says. A page from elsewhere can make a name of its own lead to this machine, and then passes for Magma's.
+fn homely(given: str, url: str) -> bool {
+    let name = portless(given)
+    let number = try { let _ = std.sys.Ipv4Addr.parse(name)?; true } catch { _ => false }
+    number || name.starts_with("[") || !name.contains(".") || name == portless(host_of(url)) || [".localhost", ".local", ".lan", ".internal", ".home.arpa"][..].to_vec().any({ x => name.ends_with(x) })
+}
+
+/// Why a form is not taken; "" when this very page sent it: the browser says where it comes from. By HTTPS its name was proved by a certificate.
+fn foreign(r: Request, url: str) -> str {
     let from = header(r.head, "origin")
     let host = header(r.head, "host")
-    !host.is_empty() && (from == "https://$host" || from == "http://$host")
+    if host.is_empty() || from != "https://$host" && from != "http://$host" { return "This form was not sent from this page." }
+    if from.starts_with("http://") && !homely(host, url) { return "Magma does not know the name $host. If it is yours, put this address in `url`, in settings.json, and restart Magma." }
+    ""
 }
 
 fn signed_in(a: Admin, head: str, now: i64) -> bool {
-    let c = cookie(head)
+    let c = cookie(head, "magma")
     if c.is_empty() { return false }
     let mine = sha(c)
     a.box.passes.any({ p => p.until > now && same(p.hash, mine) })
 }
 
-/// Lets a browser in: the cookie to send.
-fn admit(h: Hall, mut a: Admin, b: Book) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+/// Lets a browser in: the cookies to send. The second one only says at the next sign-in that this browser was here before.
+fn admit(h: Hall, mut a: Admin, head: str) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let now = today()
     let key = std.enc.hex_str(std.sys.Random.bytes(32) catch { _ => return bad("no random number could be had") })
     a.box.passes.retain({ p => p.until > now })
     a.box.passes.push(Pass { hash: sha(key), until: now + STAY })
+    let here = std.enc.hex_str(std.sys.Random.bytes(32) catch { _ => return bad("no random number could be had") })
+    let old = sha(cookie(head, "magma-known"))
+    a.box.known.retain({ p => p.until > now && p.hash != old })
+    while a.box.known.len() >= BROWSERS { let _ = a.box.known.try_remove(0) }
+    a.box.known.push(Pass { hash: sha(here), until: now + RECALL })
     save_private("${h.dir}/admin.json", std.json.encode(a.box)) catch { _ => return bad("admin.json could not be written") }
-    Reply { status: "303 See Other", heads: "Location: /\r\nSet-Cookie: magma=$key; Path=/; HttpOnly; SameSite=Lax; Max-Age=$STAY${if page_of(b).starts_with("https") { "; Secure" } else { "" }}\r\n" }
+    // What the browser itself says: `url` may be missing, or not the address used this time.
+    let rest = "HttpOnly; SameSite=Lax${if header(head, "origin").starts_with("https://") { "; Secure" } else { "" }}"
+    Reply { status: "303 See Other", heads: "Location: /\r\nSet-Cookie: magma=$key; Path=/; Max-Age=$STAY; $rest\r\nSet-Cookie: magma-known=$here; Path=/login; Max-Age=$RECALL; $rest\r\n" }
 }
 
 /// The client that a proxy in front of Magma names. Without one anybody can write what they want there, so all together have a limit too.
-fn caller(head: str) -> str { let all = header(head, "x-forwarded-for").split(","); let last = all[all.len() - 1].trim(); if last.is_empty() { "direct" } else { first(last, 64) } }
-fn barred(a: Admin, who: str, now: i64) -> bool {
-    [who.clone(), ""][..].to_vec().any({ k => if a.misses.lookup(k) is .Some(m) { now - m.at < 60 && m.n >= (if k.is_empty() { 60 } else { 5 }) } else { false } })
+fn caller(head: str) -> str { let all = header_all(head, "x-forwarded-for").split(","); let last = all[all.len() - 1].trim(); if last.is_empty() { "direct" } else { first(last, 64) } }
+/// The counts a browser falls under: its own alone when it was let in before, which nobody else can use up; else its client's, and that of all.
+fn counts(a: Admin, head: str, now: i64) -> Vec<str> {
+    let c = cookie(head, "magma-known")
+    let mine = sha(c)
+    if !c.is_empty() && a.box.known.any({ p => p.until > now && same(p.hash, mine) }) { ["known $mine"] } else { [caller(head), ""] }
 }
-fn missed(mut a: Admin, who: str, now: i64) {
+fn barred(a: Admin, who: Vec<str>, now: i64) -> bool {
+    who.any({ k => if a.misses.lookup(k) is .Some(m) { now - m.at < 60 && m.n >= (if k.is_empty() { 60 } else { 5 }) } else { false } })
+}
+fn missed(mut a: Admin, who: Vec<str>, now: i64) {
     if a.misses.len() > 1000 { for k in a.misses.keys() { if a.misses.lookup(k) is .Some(m) { if now - m.at >= 60 { let _ = a.misses.remove(k) } } } }
-    for k in [who.clone(), ""][..].to_vec() {
+    for k in who {
         let n: u64 = if a.misses.lookup(k) is .Some(m) { if now - m.at < 60 { m.n } else { 0 } } else { 0 }
-        if k.is_empty() || a.misses.len() <= 1000 { a.misses.insert(k.clone(), Miss { n: n + 1, at: now }) }
+        if k.is_empty() || k.starts_with("known ") || a.misses.len() <= 1000 { a.misses.insert(k.clone(), Miss { n: n + 1, at: now }) }
     }
 }
 
-fn pardon(mut a: Admin, who: str) {
-    let _ = a.misses.remove(who)
-    if a.misses.lookup("") is .Some(m) { a.misses.insert("", Miss { n: if m.n > 0 { m.n - 1 } else { 0 }, at: m.at }) }
+fn pardon(mut a: Admin, who: Vec<str>) {
+    let _ = a.misses.remove(who[0])
+    if who.len() > 1 { if a.misses.lookup("") is .Some(m) { a.misses.insert("", Miss { n: if m.n > 0 { m.n - 1 } else { 0 }, at: m.at }) } }
 }
 
-fn enter(h: Hall, b: Book, head: str, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn enter(h: Hall, head: str, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let given = f.get("password") ?? ""
     let now = today()
-    let who = caller(head)
     // The stretching takes a while: done before the lock, which the other pages need.
     // Counted as wrong until it proves right, so that many at once count too.
-    let (salt, wait) = h.desk.with { mut a => { let shut = barred(a, who, now); if !shut { missed(mut a, who, now) }; (a.box.salt.clone(), shut) } }
+    let (salt, wait, who) = h.desk.with { mut a => { let who = counts(a, head, now); let shut = barred(a, who, now); if !shut { missed(mut a, who, now) }; (a.box.salt.clone(), shut, who) } }
     if wait { return Reply { status: "429 Too Many Requests", body: login_page(false, "Too many wrong tries. Wait a minute.") } }
     if !salt.is_empty() {
         let mine = stretch(given, salt)
         return h.desk.with { mut a =>
-            if !a.box.hash.is_empty() && same(a.box.hash, mine) { pardon(mut a, who); admit(h, mut a, b) } else {
+            if !a.box.hash.is_empty() && same(a.box.hash, mine) { pardon(mut a, who); admit(h, mut a, head) } else {
                 Reply { status: "403 Forbidden", body: login_page(false, "Wrong password.") }
             }
         }
@@ -108,7 +132,7 @@ fn enter(h: Hall, b: Book, head: str, f: web.Form) -> Reply needs { std.sys.Fs, 
             a.code = ""
             pardon(mut a, who)
             std.sys.Fs.remove("${h.dir}/setup-code") ?? ()
-            admit(h, mut a, b)
+            admit(h, mut a, head)
         }
     }
 }
@@ -136,7 +160,7 @@ fn change(h: Hall, what: str, with: |mut Settings| -> str) -> str needs { std.sy
     if why.is_empty() {
         if !h.reopen() { return "the new settings could not be read" }
         prune(h)
-        write_notes(h, [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }])
+        write_notes(h, [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }], [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }])
     }
     why
 }
@@ -146,6 +170,8 @@ fn fine_name(s: str) -> bool {
     for c in std.bytes.of_str(s) { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false } }
     !(std.bytes.of_str(s)[0] >= '0' && std.bytes.of_str(s)[0] <= '9')
 }
+/// Whether a path can be written as a rule that means this tool alone.
+fn ruled(path: str) -> bool { !odd(path) && !path.ends_with("*") && !path.contains("?") && path == path.trim() }
 fn lines_of(s: str) -> Vec<str> {
     let out: Vec<str> = []
     for l in s.lines() { let w = l.trim(); if !w.is_empty() && !out.contains(w) { out.push(w.clone()) } }
@@ -197,7 +223,7 @@ fn describe(h: Hall, url: str) -> std.Result<(str, str, str), str> needs { Out, 
 /// The user's word on calls that wait.
 fn judge(h: Hall, ids: Vec<str>, yes: bool) -> u64 { h.shelf.with { mut s =>
     let n: u64 = 0
-    for id in ids { if s.held.lookup(id) is .Some(x) { if x.said is .Waits { let y = x.clone(); y.said = if yes { .Yes } else { .No }; s.held.insert(id.clone(), y); n += 1 } } }
+    for id in ids { if s.held.lookup(id) is .Some(x) { if x.said is .Waits { let y = x.clone(); y.said = if yes { .Yes } else { .No }; y.page = true; s.held.insert(id.clone(), y); n += 1 } } }
     n
 } }
 
@@ -210,20 +236,20 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
     let now = today()
     let post = r.method == "POST"
     if !post && r.method != "GET" { return Reply { status: "405 Method Not Allowed", body: sorry("This address takes GET and POST.") } }
-    if post && !ours(r) { return Reply { status: "403 Forbidden", body: sorry("This form was not sent from this page.") } }
+    if post { let why = foreign(r, b.settings.url); if !why.is_empty() { return Reply { status: "403 Forbidden", body: sorry(why) } } }
     let (inside, new) = h.desk.with { mut a => (signed_in(a, r.head, now), a.box.hash.is_empty()) }
     let f = if post { web.Form.from_urlencoded(r.body) } else { web.Form.from_urlencoded(r.query) }
-    if r.path == "/login" && post { return enter(h, b, r.head, f) }
+    if r.path == "/login" && post { return enter(h, r.head, f) }
     if !inside { return Reply { status: if r.path == "/login" || r.path == "/" { "200 OK" } else { "401 Unauthorized" }, body: login_page(new, "") } }
     if post { return act(h, b, r.path, f, mut again) }
     // Cut only after what is known: elsewhere it could fall within a character.
     let name = if r.path.starts_with("/sources/") { r.path[9..].clone() } else if r.path.starts_with("/profiles/") { r.path[10..].clone() } else { "" }
     match r.path {
-        "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "Refresh: 60\r\n" }, body: waiting_page(b, w, last_notes(h.dir, 400), now) } },
+        "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; for i in 0..w.len() { if b.catalog.place(w[i].held.path) is .Some(k) { w[i].takes = b.catalog.takes(k) } }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "" }, body: waiting_page(b, w, last_notes(h.dir, "decisions", 100), now) } },
         "/sources" => Reply { status: "200 OK", body: sources_page(b, now, "") },
         "/profiles" => Reply { status: "200 OK", body: profiles_page(b, "") },
         "/pages" => Reply { status: "200 OK", body: leaves_page(leaves(h.dir), now) },
-        "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, 300), now) },
+        "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, "decisions", 50), last_notes(h.dir, "journal", 300), now) },
         "/api/oauth/callback" => come_back(h, b, r.path, f, mut again),
         _ => {
             if r.path.starts_with("/api/oauth/callback/") { return come_back(h, b, r.path, f, mut again) }
@@ -322,6 +348,26 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             again = true
             go("/sources/$name")
         },
+        "/sources/seen" => {
+            let n = h.acknowledge(name, f.all("tool"))
+            // What asks has changed: it is a decision like the others.
+            if n > 0 { let x = Note { at: today(), client: "web page", what: "sources/$name: ${some(n, "tool", "tools")} seen", how: "changed" }; write_notes(h, [x.clone()], [x]) }
+            let _ = h.reopen()
+            go("/sources/$name")
+        },
+        "/sources/allow" => {
+            let client = f.get("client") ?? ""
+            let chosen = f.all("tool")
+            let paths: Vec<str> = []
+            for i in 0..b.catalog.tools.len() { let t = b.catalog.tools[i].clone(); if b.catalog.sources[t.source].name == name && chosen.contains(b.label(t)) && ruled(b.catalog.path(i)) { paths.push(b.catalog.path(i)) } }
+            if paths.is_empty() { return bad("No tool was chosen.") }
+            let why = change(h, "profiles/$client: $name without approval", { mut set =>
+                let .Some(i) = set.profiles.find_index({ p => p.name == client }) else { return "There is no profile named $client." }
+                for p in paths { if !set.profiles[i].risky.contains(p) { set.profiles[i].risky.push(p.clone()) } }
+                ""
+            })
+            if why.is_empty() { go("/sources/$name") } else { bad(why) }
+        },
         "/sources/remove" => {
             let why = change(h, "sources/$name: removed", { mut set =>
                 set.sources.retain({ s => s.name != name })
@@ -362,7 +408,7 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             })
             if why.is_empty() { go("/profiles/$name") } else { bad(why) }
         },
-        "/profiles/remove" => { let why = change(h, "profiles/$name: removed", { mut set => { set.profiles.retain({ p => p.name != name }); "" } }); if why.is_empty() { go("/profiles") } else { bad(why) } },
+        "/profiles/remove" => { let why = change(h, "profiles/$name: removed", { mut set => { set.profiles.retain({ p => p.name != name }); orphan(h.dir, name); "" } }); if why.is_empty() { go("/profiles") } else { bad(why) } },
         _ => Reply { status: "404 Not Found", body: nothing_here() },
     }
 }

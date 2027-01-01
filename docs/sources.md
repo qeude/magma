@@ -43,7 +43,7 @@ Magma looks up names itself: behind an HTTP proxy that does it instead, add sour
 
 ## HTTP APIs
 
-Give the address of a description in OpenAPI 3, Swagger 2 or Google's own format. Each operation becomes a tool, and anything but reading waits for your approval. A `GET` counts as reading, whatever it does: if an API has one that acts, such as `/restart`, put its tool in the client's `ask`.
+Give the address of a description in OpenAPI 3, Swagger 2 or Google's own format. Each operation becomes a tool, and anything but reading waits for your approval. A call with an argument that the description does not have, or with a part of the address empty, is refused. A `GET` counts as reading, whatever it does: if an API has one that acts, such as `/restart`, put its tool in the client's `ask`.
 
 Add these on the page only: Magma reads the description there, and keeps what it makes of it in the folder `rest/`. To take a new version of the description, remove the source and add it again.
 
@@ -51,7 +51,7 @@ Limits:
 
 - Operations that take a form or a file are left out. The page says how many.
 - The description must be in one file.
-- Arguments sent as headers that would change the method, the host or the connection are left out, such as `X-HTTP-Method-Override`.
+- Arguments sent as headers that would change the method, the host or the connection, such as `X-HTTP-Method-Override`, are not offered, and a call that gives one is refused.
 - A YAML description of several megabytes takes too long to read: give its JSON form.
 
 ## Local servers
@@ -66,13 +66,17 @@ A local server is a program that Magma starts when it is needed. It can only be 
 
 Every client talks to the same program. After a change of its `command` or `env`, the next call starts a new one, and the old one ends once it has answered what it was asked.
 
+With the systemd service, it sees the system and `~/magma/local`, but nothing else of your home. Install it there, or give its folder in the service: `systemctl --user edit magma`, then `[Service]` and `BindReadOnlyPaths=%h/FOLDER`. Use `BindPaths=` for a folder where it writes. This is also for a Node that lives in your home.
+
 The Docker image has Node. This example needs its folder first: `docker exec magma mkdir -p /data/files`.
 
 ## When Magma asks them
 
-Magma asks each source for its tools when it starts, every six hours, on SIGHUP, and when you choose it on the page. A source that does not answer keeps the tools it had. It is asked again within seconds, then less and less often.
+Magma asks each source for its tools when it starts, every six hours, on SIGHUP, and when you choose it on the page. A source that does not answer keeps the tools it had. It is asked again within seconds, then less and less often. A [new tool](profiles.md#rights) waits for your approval until you have seen it.
 
 One source may give up to 5000 tools, 16 MB, 1,000,000 values in their schemas, and 5 minutes of waiting. Beyond that its list is refused, and it keeps the tools it had.
+
+An answer may have 16 MB and 500,000 values, and those to calls made together 48 MB. What is beyond is refused, and the agent is told so.
 
 When a sign-in cannot be renewed, Magma waits a minute before it tries again.
 

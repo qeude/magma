@@ -1,7 +1,8 @@
 /// Pages that agents write and the user opens: a report, a chart.
 namespace magma
 
-const LEAVES: u64 = 200        // pages kept
+const LEAVES: u64 = 200        // pages kept for one client
+const FOREST: u64 = 600        // and for all
 const LEAF: u64 = 2097152      // bytes of one
 
 /// `id`: the name of its file and of its address.
@@ -35,7 +36,8 @@ pub fn leaf_call(h: Hall, client: str, home: str, what: str, args: std.json.Valu
                 if html.is_empty() || html.len() > LEAF { return wrong_leaf("`html` is a whole document of 2 MB at most") }
                 // A browser looks up the hosts that these name, whatever the page's rules.
                 if (try std.text.find_fold_from(html, "<link", 0)).ok() is .Some(_) { return wrong_leaf("no <link>: put the styles in <style>") }
-                if at is .None && all.len() >= LEAVES { return wrong_leaf("there are $LEAVES pages already: remove some") }
+                if at is .None && all.filter({ l => l.client == client }).len() >= LEAVES { return wrong_leaf("you have $LEAVES pages already: remove some with tools.pages.remove()") }
+                if at is .None && all.len() >= FOREST { return wrong_leaf("there are $FOREST pages already: the user must remove some") }
                 let title = words(args, "title")
                 let id = if at is .Some(i) { all[i].id.clone() } else { std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => return wrong_leaf("no random number could be had") }) }
                 let l = Leaf { id, client: client.clone(), name: name.clone(), title: if title.is_empty() { name.clone() } else { first(title, 120) }, at: today() }
@@ -46,6 +48,14 @@ pub fn leaf_call(h: Hall, client: str, home: str, what: str, args: std.json.Valu
             },
         }
     }
+}
+
+/// Under the lock of the settings. The pages of a client that is no more stay for the user, but another client that takes its name does not get them.
+pub fn orphan(dir: str, client: str) needs { std.sys.Fs } {
+    let all = leaves(dir)
+    if !all.any({ l => l.client == client }) { return }
+    for i in 0..all.len() { if all[i].client == client { all[i].client = "$client (removed)" } }
+    keep_leaves(dir, all) ?? ()
 }
 
 /// Under the lock of the settings.

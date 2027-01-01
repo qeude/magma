@@ -60,7 +60,7 @@ Inside the container, `127.0.0.1` is the container itself: a source that runs on
 
 ## Security
 
-Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. A source may forget to mark a tool as destructive: keep `allow` short. [SECURITY.md](SECURITY.md) says what it protects and how to report a problem.
+Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. A source can lie about what its tools do: keep `allow` short. [SECURITY.md](SECURITY.md) says what it protects and how to report a problem.
 
 ## Take part
 

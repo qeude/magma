@@ -74,42 +74,25 @@ fn decoded(value: str) -> str {
     std.bytes.to_str(bytes) catch { _ => "" }
 }
 
-/// The arguments of a call, one line for each value, so that nothing of them is out of sight.
-fn facts(label: str, v: std.json.Value, mut out: Vec<(str, str)>) {
-    match v {
-        .Object { keys, values: _ } => {
-            if keys.len() == 0 { out.push((label.clone(), "{}")); return }
-            for i in 0..keys.len() { let k = keys[i].clone(); facts(if label.is_empty() { k.clone() } else { "$label.$k" }, value_at(v, i), mut out) }
-        },
-        .List { items } => {
-            if items.len() == 0 { out.push((label.clone(), "[]")); return }
-            for i in 0..items.len() { facts("$label[$i]", items[i].clone(), mut out) }
-        },
-        .Str { value } => {
-            // A mail is given in base64: what it says is shown first, when it can be read in one way only.
-            defer out.push((label.clone(), value.clone()))
-            if label == "raw" || label.ends_with(".raw") {
-                let text = decoded(value)
-                if !text.is_empty() { out.push(("$label, as text", text)) }
-            }
-        },
-        _ => out.push((label.clone(), v.encode())),
-    }
-}
-fn value_at(v: std.json.Value, i: u64) -> std.json.Value { match v { .Object { keys: _, values } => values[i].clone(), _ => .Null } }
-
 // ---- approvals ----
 
-/// What the source says of a tool.
-fn about_of(b: Book, path: str) -> str { for i in 0..b.catalog.tools.len() { if b.catalog.path(i) == path { return plain_text(first(b.catalog.tools[i].about, 240)) } }; "" }
-
-pub struct Wait { id: str, held: Held }
+/// `takes`: the arguments of its tool, as the source describes them.
+pub struct Wait { id: str, held: Held, takes: std.json.Value = .Null }
 pub fn waiting_of(s: Shelf) -> Vec<Wait> {
     let out: Vec<Wait> = []
     for id in s.held.keys() { if s.held.lookup(id) is .Some(x) { if x.said is .Waits { out.push(Wait { id: id.clone(), held: x.clone() }) } } }
-    out.sort_by({ a, b => if a.held.run != b.held.run { if a.held.run < b.held.run { .Less } else { .Greater } } else if a.id < b.id { .Less } else { .Greater } })
+    // A new one comes last: nothing moves under the user's finger.
+    out.sort_by({ a, b => if a.held.order < b.held.order { .Less } else { .Greater } })
     out
 }
+
+/// Why Magma asks for a tool whose source did not say that it destroys; "" for the others.
+fn doubt(t: Tool) -> str {
+    if t.fresh == "new" { "This tool is new since you last looked at its source." } else if t.fresh == "eased" { "The source said that this tool destroys or changes something, and no longer does." }
+    else if t.says == "silent" { "The source does not say whether this tool changes or destroys anything." } else if t.says.is_empty() { "The source has not answered since Magma was updated: whether this tool changes or destroys anything is not known yet." } else { "" }
+}
+/// The sources with tools that the user has not seen.
+fn news(b: Book) -> Vec<str> { let out: Vec<str> = []; for t in b.catalog.tools { if !t.fresh.is_empty() { let n = b.catalog.sources[t.source].name.clone(); if !out.contains(n) { out.push(n) } } }; out }
 
 pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
     let n = all.len()
@@ -119,14 +102,33 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
             if n > 1 { post(mut v, "/answer", "") { v => { for w in all { hidden(mut v, "id", w.id) }; hidden(mut v, "say", "no"); send(mut v, "Decline all $n", "") } } }
         }
         for w in all {
-            let about = about_of(b, w.held.path)
+            let at = b.catalog.place(w.held.path)
+            let about = if at is .Some(i) { plain_text(first(b.catalog.tools[i].about, 240)) } else { "" }
             v.section(class: "panel call") { v =>
-                v.el("header") { v => { v.h2(class: "mono") { v => say(mut v, w.held.path) }; v.p { v => say(mut v, "from ${w.held.client}, expires ${ago(w.held.since + 3600, now)}") }; if !about.is_empty() { v.p(class: "what") { v => say(mut v, about) } } } }
-                let lines: Vec<(str, str)> = []
-                facts("", std.json.Value.parse(w.held.args) catch { _ => .Null }, mut lines)
-                v.dl(class: "facts") { v => for i in 0..lines.len() { let (k, x) = lines[i]; v.div { v => { v.dt { v => say(mut v, if k.is_empty() { "arguments" } else { plain_text(k) }) }; v.dd { v =>
-                    if i > 0 && { let (up, _) = lines[i - 1]; up == "$k, as text" } { v.details { v => { v.summary { v => say(mut v, "As it is sent, in base64 (${x.len()} characters)") }; v.pre { v => say(mut v, plain_text(x)) } } } } else { v.pre { v => say(mut v, plain_text(x)) } }
-                } } } } }
+                v.el("header") { v =>
+                    v.h2(class: "mono") { v => say(mut v, w.held.path) }
+                    v.p { v => say(mut v, "from ${w.held.client}, expires ${ago(w.held.since + 3600, now)}") }
+                    if !about.is_empty() { v.p(class: "what") { v => say(mut v, about) } }
+                    if at is .Some(i) { let t = b.catalog.tools[i].clone(); let why = doubt(t); if !why.is_empty() { v.p(class: "what own") { v => { say(mut v, "$why You can let it go without asking on the page of "); v.link("/sources/${b.catalog.sources[t.source].name}") { v => say(mut v, b.catalog.sources[t.source].name) }; say(mut v, ".") } } } }
+                }
+                if !w.held.sends.is_empty() { v.div(class: "sends") { v => { v.span(class: "own") { v => say(mut v, "Sends") }; v.code { v => say(mut v, w.held.sends) } } } }
+                let shape = Shape { root: w.takes.clone(), unsent: w.held.unsent.clone() }
+                let lines: Vec<Fact> = []
+                facts("", std.json.Value.parse(w.held.args) catch { _ => .Null }, w.takes, "", mut shape, mut lines)
+                if shape.silent() && lines.len() > 0 && !lines[0].label.is_empty() { v.p(class: "own lone") { v => say(mut v, "The source of this tool does not say which arguments it takes: Magma cannot tell those it ignores.") } }
+                v.dl(class: "facts") { v => for x in lines { v.div { v =>
+                    v.dt { v => { if x.label.is_empty() { v.span(class: "own") { v => say(mut v, "no argument") } } else { say(mut v, x.label); v.span(class: "own") { v => say(mut v, x.kind) } } } }
+                    v.dd { v =>
+                        if !x.mark.is_empty() { v.p(class: "own warn") { v => say(mut v, x.mark) } }
+                        if x.label.is_empty() { () }
+                        else if x.text.is_empty() { v.pre { v => say(mut v, x.value) } }
+                        else {
+                            v.p(class: "own") { v => say(mut v, "Magma reads this base64 as:") }
+                            v.pre { v => say(mut v, x.text) }
+                            v.details { v => { v.summary { v => say(mut v, "As it is sent, in base64 (${x.value.len()} characters)") }; v.pre { v => say(mut v, x.value) } } }
+                        }
+                    }
+                } } }
                 v.div(class: "acts") { v =>
                     post(mut v, "/answer", "") { v => { hidden(mut v, "id", w.id); hidden(mut v, "say", "yes"); send(mut v, "Approve", "first") } }
                     post(mut v, "/answer", "") { v => { hidden(mut v, "id", w.id); hidden(mut v, "say", "no"); send(mut v, "Decline", "") } }
@@ -137,6 +139,8 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
         if n > 1 { post(mut v, "/answer", "all") { v => { for w in all { hidden(mut v, "id", w.id) }; hidden(mut v, "say", "yes"); send(mut v, "Approve all $n", "") } } }
         let words = past.filter { x => x.how == "approved" || x.how == "declined" }
         if !words.is_empty() { v.section(class: "panel") { v => { v.h2 { v => say(mut v, "Your last answers") }; table_of(mut v, words.slice(0, std.num.min(words.len(), 10)), now) } } }
+        let fresh = news(b)
+        if !fresh.is_empty() { v.p(class: "note") { v => { say(mut v, "New or changed tools ask first until you have seen them: "); for i in 0..fresh.len() { if i > 0 { say(mut v, ", ") }; v.link("/sources/${fresh[i]}") { v => say(mut v, fresh[i]) } }; say(mut v, ".") } } }
         let out = b.states.filter { s => !s.ok || s.ends > 0 && s.ends - now < 259200 }
         if !out.is_empty() { v.p(class: "note") { v => { v.link("/sources") { v => say(mut v, some(out.len(), "source needs", "sources need")) }; say(mut v, " your attention: ${std.text.join(out.map({ s => s.name.clone() }), ", ")}.") } } }
     }
@@ -156,17 +160,17 @@ fn table_of(mut v: web.View<()>, all: Vec<Note>, now: i64) {
         v.tbody { v => for x in all { v.tr { v =>
             v.td(class: "path") { v => { v.code { v => by_parts(mut v, x.what) }; if !x.why.is_empty() { v.span(class: "why") { v => say(mut v, x.why) } } } }
             v.td(class: "wide") { v => say(mut v, x.client) }
-            v.td(class: if x.how == "failed" || x.how == "forbidden" { "bad" } else { "" }) { v => say(mut v, x.how) }
+            v.td(class: if x.how == "failed" || x.how == "forbidden" { "bad" } else { "" }) { v => say(mut v, if x.n > 1 { "${x.how}, ${x.n} times" } else { x.how.clone() }) }
             v.td(class: "n wide") { v => say(mut v, if x.ms == 0 { "" } else { "${x.ms} ms" }) }
             v.td(class: "when") { v => say(mut v, ago(x.at, now)) }
         } } }
     } }
 }
 
-/// The last lines of the journal, the newest first.
-pub fn last_notes(dir: str, n: u64) -> Vec<Note> needs { std.sys.Fs } {
+/// The last lines of `journal` or `decisions`, the newest first.
+pub fn last_notes(dir: str, name: str, n: u64) -> Vec<Note> needs { std.sys.Fs } {
     let out: Vec<Note> = []
-    for f in ["journal.jsonl", "journal.1.jsonl"][..].to_vec() {
+    for f in ["$name.jsonl", "$name.1.jsonl"][..].to_vec() {
         let text = std.bytes.Bytes.new()
         try {
             let fd = std.sys.Fs.open("$dir/$f", .Read)?
@@ -181,10 +185,11 @@ pub fn last_notes(dir: str, n: u64) -> Vec<Note> needs { std.sys.Fs } {
     out
 }
 
-pub fn journal_page(all: Vec<Note>, now: i64) -> str {
+pub fn journal_page(decided: Vec<Note>, all: Vec<Note>, now: i64) -> str {
     frame("/journal") { v =>
         title(mut v, "Journal", "The last ${some(all.len(), "line", "lines")}. Arguments and answers are never written down.")
-        v.section(class: "panel") { v => if all.is_empty() { v.p(class: "sub") { v => say(mut v, "No call yet.") } } else { table_of(mut v, all, now) } }
+        if !decided.is_empty() { v.section(class: "panel") { v => { v.h2 { v => say(mut v, "What you decided here") }; table_of(mut v, decided, now) } } }
+        v.section(class: "panel") { v => { v.h2 { v => say(mut v, "All calls") }; if all.is_empty() { v.p(class: "sub") { v => say(mut v, "No call yet.") } } else { table_of(mut v, all, now) } } }
     }
 }
 
@@ -199,13 +204,14 @@ fn mood(mut v: web.View<()>, s: State, now: i64) {
 }
 
 pub fn sources_page(b: Book, now: i64, why: str) -> str {
+    let fresh = news(b)
     frame("/sources") { v =>
         v.div(class: "title") { v => { title(mut v, "Sources", "${some(b.catalog.tools.len(), "tool", "tools")} from ${some(b.states.len(), "source", "sources")}"); post(mut v, "/sources/refresh", "") { v => send(mut v, "Check them all", "") } } }
         note(mut v, why)
         if !b.states.is_empty() { v.section(class: "panel") { v => v.div(class: "scroll") { v => v.table { v =>
             v.thead { v => v.tr { v => { v.th { v => say(mut v, "Source") }; v.th { v => say(mut v, "State") }; v.th(class: "n") { v => say(mut v, "Tools") }; v.th(class: "wide") { v => say(mut v, "Last answer") } } } }
             v.tbody { v => for s in b.states { v.tr { v =>
-                v.td { v => { v.link("/sources/${s.name}") { v => say(mut v, s.name) }; if !s.ok && s.asked != 0 { v.span(class: "why") { v => say(mut v, s.trouble) } } } }
+                v.td { v => { v.link("/sources/${s.name}") { v => say(mut v, s.name) }; if fresh.contains(s.name) { v.span(class: "why warn") { v => say(mut v, "has new or changed tools") } }; if !s.ok && s.asked != 0 { v.span(class: "why") { v => say(mut v, s.trouble) } } } }
                 v.td { v => mood(mut v, s, now) }
                 v.td(class: "n") { v => say(mut v, "${s.tools}") }
                 v.td(class: "when wide") { v => say(mut v, ago(s.seen, now)) }
@@ -234,8 +240,7 @@ pub fn sources_page(b: Book, now: i64, why: str) -> str {
 
 pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str {
     let st = state_of(b, s.name)
-    let at = b.states.find_index({ x => x.name == s.name }) ?? 0
-    let tools = b.catalog.tools.filter { t => t.source == at }
+    let tools = b.catalog.tools.filter { t => b.catalog.sources[t.source].name == s.name }
     frame("/sources") { v =>
         v.div(class: "title") { v =>
             title(mut v, s.name, if s.command.is_empty() { s.url.clone() } else { "started on this machine" })
@@ -256,10 +261,34 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
             v.p { v => { mood(mut v, st, now); say(mut v, if st.seen == 0 { "" } else { ", last answer ${ago(st.seen, now)}" }) } }
             if !st.ok && !st.trouble.is_empty() { v.p(class: "sub") { v => say(mut v, st.trouble) } }
         }
+        let fresh = tools.filter { t => !t.fresh.is_empty() }
+        if !fresh.is_empty() { v.section(class: "panel") { v =>
+            v.h2 { v => say(mut v, "New or changed since you last looked") }
+            v.p(class: "sub") { v => say(mut v, "They ask first until you have seen them, except for profiles whose rules let them go.") }
+            v.ul(class: "tools") { v => for t in fresh { v.li { v => { v.code { v => say(mut v, b.label(t)) }; v.span(class: "warn") { v => say(mut v, if t.fresh == "new" { "  new" } else { "  no longer said to destroy or change anything" }) }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
+            post(mut v, "/sources/seen", "acts") { v => { hidden(mut v, "name", s.name); for t in fresh { hidden(mut v, "tool", b.label(t)) }; send(mut v, "I have seen them", "first") } }
+        } }
+        // One from before Magma kept what a source says counts as well: that source may not answer for long.
+        let silent = tools.filter { t => t.says == "silent" || t.says.is_empty() }
+        if !silent.is_empty() && !b.settings.profiles.is_empty() { v.details(class: "panel") { v =>
+            v.summary { v => say(mut v, "${some(silent.len(), "tool asks", "tools ask")} first because Magma does not know from this source what they do") }
+            v.p(class: "sub") { v => say(mut v, "Choose those that only read, or that you trust, and the profile that may use them without your approval.") }
+            post(mut v, "/sources/allow", "fields") { v =>
+                hidden(mut v, "name", s.name)
+                v.ul(class: "tools") { v => for t in silent { v.li { v =>
+                    v.label(class: "pick") { v => { v.el("input") { v => { v.attr("type", "checkbox"); v.attr("name", "tool"); v.attr("value", b.label(t)) } }; v.code { v => say(mut v, b.label(t)) } } }
+                    let path = "${s.name}.${b.catalog.sources[t.source].connection}.${t.name}"
+                    let free = b.settings.profiles.filter({ p => covers(p.risky, path) }).map({ p => p.name.clone() })
+                    v.p { v => say(mut v, if free.is_empty() { first(t.about, 240) } else { "Goes without asking for ${std.text.join(free, ", ")}. ${first(t.about, 240)}" }) }
+                } } }
+                v.label(class: "field") { v => { v.span { v => say(mut v, "Profile") }; v.select { v => { v.attr("name", "client"); for p in b.settings.profiles { v.option(p.name, p.name, false) } } } } }
+                v.div(class: "acts") { v => send(mut v, "Let it use them without asking", "first") }
+            }
+        } }
         v.section(class: "panel") { v =>
             v.h2 { v => say(mut v, some(tools.len(), "tool", "tools")) }
             if tools.is_empty() { v.p(class: "sub") { v => say(mut v, "They appear here once the source has answered.") } }
-            v.ul(class: "tools") { v => for t in tools { v.li { v => { v.code { v => say(mut v, t.name) }; if t.risky { v.span(class: "warn") { v => say(mut v, "  asks first") } }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
+            v.ul(class: "tools") { v => for t in tools { v.li { v => { v.code { v => say(mut v, b.label(t)) }; if t.asks() || !t.fresh.is_empty() { v.span(class: "warn") { v => say(mut v, if t.says == "silent" { "  asks first: its source does not say what it does" } else if t.says.is_empty() { "  asks first until its source has answered again" } else { "  asks first" }) } }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
         }
         v.details(class: "panel") { v => { v.summary { v => say(mut v, "Remove this source") }; post(mut v, "/sources/remove", "acts") { v => { hidden(mut v, "name", s.name); send(mut v, "Remove ${s.name} and its key", "danger"); v.span(class: "hint") { v => say(mut v, "Profiles lose its tools at once.") } } } } }
     }
@@ -321,11 +350,11 @@ pub fn profile_page(p: Profile, why: str, key: str) -> str {
                 v.select { v => { v.attr("name", "approval"); v.option("page", "Only on this page", p.approval == "page"); v.option("agent", "In the conversation: the agent passes your answer on", p.approval != "page") } }
                 v.span(class: "hint") { v => say(mut v, "An agent that was misled could say yes in your place. This page cannot be answered by an agent that has only its key.") }
             }
-            v.p(class: "sub") { v => say(mut v, "A tool that can change or destroy something needs your approval. Lists of paths, one a line, make exceptions; a final * stands for anything.") }
+            v.p(class: "sub") { v => say(mut v, "A tool needs your approval unless its source says that it is safe. Lists of paths, one a line, make exceptions; a final * stands for anything.") }
             v.div(class: "two") { v =>
                 rules(mut v, "Tools it may use", "allow", "* alone: every tool.", p.allow)
                 rules(mut v, "Without your approval", "risky", "Called at once, even though they can change or destroy.", p.risky)
-                rules(mut v, "Always with your approval", "ask", "PATH?NAME: only when the argument NAME is given.", p.ask)
+                rules(mut v, "Always with your approval", "ask", "PATH?NAME: only when the argument NAME is given. PATH?NAME=VALUE: only with this value. A dot looks inside: PATH?body.labels=TRASH.", p.ask)
                 rules(mut v, "Blocked", "deny", "Whatever the other lists say.", p.deny)
             }
             v.div(class: "acts") { v => send(mut v, "Save", "first") }

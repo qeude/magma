@@ -43,6 +43,7 @@ class Source(BaseHTTPRequestHandler):
         if w == "tools/list":
             n = int(m["params"].get("cursor") or 0); r = {"tools": [tool("echo")]}
             if p == "/round": r["nextCursor"] = "7"
+            if p in ("/first", "/second"): r = {"tools": [tool(p[1:])]}
             if p == "/huge": r = {"tools": [tool(f"t{n}", "x" * 15_000_000)], "nextCursor": f"{n + 1}"}
             if p == "/many": r = {"tools": [tool(f"t{n}_{i}") for i in range(2000)], "nextCursor": f"{n + 1}"}
             if p == "/dense": r = {"tools": [{**tool("t"), "inputSchema": {"a": [[]] * 3_900_000}}]}
@@ -81,10 +82,10 @@ for s in (near, safe): threading.Thread(target=s.serve_forever, daemon=True).sta
 
 sha = lambda k: hashlib.sha256(k.encode()).hexdigest(); here = f"http://127.0.0.1:{SP}"; stale = {"access": "old", "expires": 5, "refresh": "r0", "client": "c", "secret": ""}
 local = {"name": "loc", "connection": "one", "command": [sys.executable, str(d / "local.py")], "env": ["A=1", "PATH=/usr/bin"]}
-SOURCES = [local, {"name": "web", "connection": "one", "url": f"{here}/mcp"}, {"name": "well", "connection": "two", "url": f"{here}/mcp?two"}, {"name": "round", "connection": "one", "url": f"{here}/round"},
+SOURCES = [local, {"name": "web", "connection": "one", "url": f"{here}/mcp"}, {"name": "well", "connection": "two", "url": f"{here}/mcp?two"}, {"name": "round", "connection": "one", "url": f"{here}/round"}, {"name": "same", "connection": "one", "url": f"{here}/first"}, {"name": "same", "connection": "two", "url": f"{here}/second"},
     {"name": "hung", "connection": "one", "url": f"{here}/mcp?hung", "oauth": True}, {"name": "well", "connection": "one", "url": f"{here}/mcp?well", "oauth": True},
     {"name": "way", "connection": "one", "url": f"{here}/rest", "rest": True}, {"name": "old", "connection": "one", "url": f"http://old.test:{SP}/mcp?old", "headers": ["X-Key: k"]}]
-(d / "settings.json").write_text(json.dumps({"port": P, "profiles": [{"name": "a", "key": sha("a"), "allow": ["*"]}, {"name": "b", "key": sha("b"), "allow": ["loc.one.wait"]}], "sources": SOURCES}))
+(d / "settings.json").write_text(json.dumps({"port": P, "profiles": [{"name": "a", "key": sha("a"), "allow": ["*"], "risky": ["*"]}, {"name": "b", "key": sha("b"), "allow": ["loc.one.wait"], "risky": ["*"]}], "sources": SOURCES}))
 fresh = {**stale, "expires": int(time.time()) + 90000}
 (d / "tokens/hung.json").write_text(json.dumps({**fresh, "url": f"{here}/hang"})); (d / "tokens/well.json").write_text(json.dumps({**stale, "url": f"{here}/token"}))
 (d / "rest/way.json").write_text(json.dumps({"tools": [{"name": "get", "description": "", "inputSchema": {"type": "object"}, "route": {"method": "GET", "path": "/x", "query": [], "body": False, "header": ["X-HTTP-Method-Override", "x_http_method", "Host", "X-Method-Override: DELETE", "X-Fine"]}}]}))
@@ -121,7 +122,7 @@ def stat(p):
 def fetchers(): return children(children(srv.pid, "magma-wait")[0], "magma-fetch")
 
 try:
-    check("it starts", until(lambda: health()["tools"] >= 9), health() if srv.poll() is None else srv.poll())
+    check("it starts", until(lambda: health()["tools"] >= 11), health() if srv.poll() is None else srv.poll())
     with cf.ThreadPoolExecutor(8) as x:
         # One local program for everybody.
         t = [x.submit(call, "loc.one.wait", {"s": s, "say": who}, who) for s, who in ((1, "a"), (1.6, "b"), (.4, "a")) if not time.sleep(.15)]
@@ -141,7 +142,8 @@ try:
 
         # What a source may list.
         check("a cursor given twice ends the list", states()["round"]["ok"] and states()["round"]["tools"] == 2, states()["round"])
-        r = call("way.one.get", {"X-HTTP-Method-Override": "DELETE", "x_http_method": "DELETE", "Host": "other", "X-Method-Override: DELETE": "x", "X-Fine": "yes"}); check("no argument changes the method or the host", [r.get(k) for k in ("method", "under", "host", "fine")] == [None, None, f"127.0.0.1:{SP}", "yes"], r)
+        heard.clear(); R = [call("way.one.get", {k: "x", "X-Fine": "yes"}) for k in ("X-HTTP-Method-Override", "x_http_method", "Host", "X-Method-Override: DELETE")]; n = len(heard); r = call("way.one.get", {"X-Fine": "yes"}); check("no argument changes the method or the host: a call that gives one is refused", all("never sent" in str(x) or "control character" in str(x) for x in R) and n == 0 and r.get("fine") == "yes" and r.get("host") == f"127.0.0.1:{SP}", (R, r))
+        r = [[t["path"] for t in run(f"return (await tools.search({{query: '{q}'}})).items").get("result", [])] for q in ("first", "second")]; check("two sources of one name each have their own tools", r == [["same.one.first"], ["same.two.second"]], r)
     heard.clear(); change(lambda s: s["sources"].extend({"name": n, "connection": "one", "url": f"{here}/{n}"} for n in ("huge", "many", "dense", "dense2")) or s["sources"][-1].update(url=f"{here}/dense"))
     peak = [0]
     def look():

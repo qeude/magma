@@ -1,15 +1,16 @@
 // What an agent's code sees: `tools`, `emit`, `console`. It reaches the outside only through __send, one JSON line at a time.
 (function (g) {
   const send = g.__send; delete g.__send;
-  const waiting = new Map(); let next = 1;
+  // Kept from the code, which may change the originals. The server trusts none of it all the same.
+  const { stringify, parse } = JSON, waiting = { __proto__: null }; let next = 1;
   const logs = [], emitted = [];
   const ask = (path, args) => new Promise((ok, no) => {
-    const id = next++; waiting.set(id, { ok, no });
-    send(JSON.stringify({ t: 'call', id, path, args: args === undefined ? {} : args }));
+    const id = next++; waiting[id] = { ok, no };
+    send(stringify({ t: 'call', id, path, args: args === undefined ? {} : args }));
   });
   g.__reply = line => {
-    const m = JSON.parse(line), w = waiting.get(m.id);
-    if (!w) return; waiting.delete(m.id);
+    const m = parse(line), w = waiting[m.id];
+    if (!w) return; delete waiting[m.id];
     if (m.fault) w.no(new Error(m.fault)); else w.ok(m.result);
   };
 
@@ -60,7 +61,7 @@
   g.console = {}; for (const k of ['log', 'info', 'warn', 'error', 'debug']) g.console[k] = (...a) => { if (logs.length < 1000) logs.push(`[${k}] ${a.map(show).join(' ')}`); };
 
   g.__follow = p => p.then(
-    r => send(JSON.stringify({ t: 'done', result: r === undefined ? null : r, logs, emitted })),
-    e => send(JSON.stringify({ t: 'fail', error: e instanceof Error ? `${e.name}: ${e.message}` : show(e), logs, emitted }))
-  ).catch(e => send(JSON.stringify({ t: 'fail', error: `the result is not JSON: ${e.message}`, logs, emitted: [] })));
+    r => send(stringify({ t: 'done', result: r === undefined ? null : r, logs, emitted })),
+    e => send(stringify({ t: 'fail', error: e instanceof Error ? `${e.name}: ${e.message}` : show(e), logs, emitted }))
+  ).catch(e => send(stringify({ t: 'fail', error: `the result is not JSON: ${e.message}`, logs, emitted: [] })));
 })(globalThis);
