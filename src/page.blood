@@ -194,7 +194,12 @@ pub fn sources_page(b: Book, now: i64, why: str) -> str {
             post(mut v, "/sources/add", "fields") { v =>
                 v.div(class: "two") { v =>
                     field(mut v, "Name", "name", "text", "The first part of its tools' paths: small letters, digits and _.", [("required", ""), ("maxlength", "40"), ("autocomplete", "off")])
-                    field(mut v, "Address", "url", "url", "Of an MCP server over HTTP.", [("required", ""), ("placeholder", "https://example.com/mcp")])
+                    v.label(class: "field") { v =>
+                        v.span { v => v.text("What it is") }
+                        v.select { v => { v.attr("name", "kind"); v.option("mcp", "An MCP server", true); v.option("api", "An HTTP API with an OpenAPI description", false) } }
+                        v.span(class: "hint") { v => v.text("Each operation of an API becomes a tool. The descriptions of Google's APIs work too.") }
+                    }
+                    v.div(class: "row") { v => field(mut v, "Address", "url", "url", "Of the MCP server, or of the API's description in JSON or YAML.", [("required", ""), ("placeholder", "https://example.com/mcp")]) }
                     field(mut v, "Header for its key", "header", "text", "Only if it takes a key. To sign in instead, leave both empty.", [("placeholder", "Authorization"), ("autocomplete", "off")])
                     field(mut v, "Key", "value", "password", "As the header wants it, often: Bearer, a space, then the key.", [("autocomplete", "off")])
                 }
@@ -221,7 +226,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
             v.div(class: "two") { v =>
                 field(mut v, "Client ID", "client", "text", "", [("required", ""), ("autocomplete", "off")])
                 field(mut v, "Client secret", "secret", "password", "Empty if it has none.", [("autocomplete", "off")])
-                field(mut v, "Scopes", "scope", "text", "What to ask for, separated by spaces.", [("autocomplete", "off")])
+                field(mut v, "Scopes", "scope", "text", "What to ask for, separated by spaces. Empty: all that the source names.", [("autocomplete", "off")])
             }
             v.div(class: "acts") { v => send(mut v, "Continue", "first") }
         } } }

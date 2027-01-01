@@ -14,7 +14,7 @@ At rest the whole takes about 4 MB of memory with 1000 tools. What needs more st
 
 - MCP servers over HTTP, with a key, or by signing in from Magma's web page (OAuth). Magma renews the token.
 - Local MCP servers, started when needed, which see only the environment you give them.
-- Google APIs, from their public description (`tools/google.mjs`), and other HTTP APIs described the same way.
+- HTTP APIs, from their OpenAPI 3, Swagger 2 or Google description: each operation becomes a tool, and anything but reading waits for your approval. Give its address on the web page. Operations that take a form or a file are left out.
 
 ## Use
 
@@ -83,10 +83,6 @@ Written on the server, without JavaScript or anything from elsewhere. It shows t
 
 Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. A source may forget to mark a tool as destructive: keep `allow` short.
 
-## Not there yet
-
-OpenAPI documents.
-
 ## Licence
 
-[MIT](LICENSE). The build includes [QuickJS](https://bellard.org/quickjs/) and [sucrase](https://github.com/alangpierce/sucrase), both MIT too.
+[MIT](LICENSE). The build includes [QuickJS](https://bellard.org/quickjs/) and [sucrase](https://github.com/alangpierce/sucrase), both MIT too, and [yaml](https://github.com/eemeli/yaml), ISC.

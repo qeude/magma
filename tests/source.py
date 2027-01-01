@@ -5,6 +5,20 @@ asked = {}; sessions = set(); opened = 0; renewed = 0; wiped = 0
 props = {f"field_{i}": {"type": "string", "description": "What this field is for, in a sentence of a usual length."} for i in range(12)}
 TOOLS = [{"name": f"tool_{i}", "description": f"Does the thing number {i} to a repository, an issue or a message. " * 3, "inputSchema": {"type": "object", "properties": props, "required": ["field_0"]}} for i in range(1000)]
 TOOLS += [{"name": n, "description": n, "inputSchema": {"type": "object"}, "annotations": {"destructiveHint": n in ("wipe", "drop")}} for n in ("rude", "wipe", "drop", "slow", "echo", "broken", "stream", "forget", "big")]
+API = """
+openapi: 3.0.3
+servers: [{url: "/rest/{v}/", variables: {v: {default: v1}}}]
+components:
+  parameters: {trace: {name: X-Trace, in: header, schema: {type: string}}}
+  schemas: {Node: {type: object, properties: {name: {type: string}, next: {$ref: "#/components/schemas/Node"}}}}
+  securitySchemes: {in: {type: oauth2, flows: {authorizationCode: {authorizationUrl: "http://127.0.0.1:1/authorize", tokenUrl: "http://127.0.0.1:1/token", scopes: {read: reads}}}}}
+paths:
+  /nodes/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get: {operationId: nodes/get, summary: One node, parameters: [{name: tags, in: query, explode: false, schema: {type: array, items: {type: string}}}, {$ref: "#/components/parameters/trace"}], responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}}}
+    put: {requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}, responses: {}}
+    post: {requestBody: {content: {multipart/form-data: {schema: {type: object}}}}, responses: {}}
+"""
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -12,16 +26,18 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body)))
         for k, v in h.items(): self.send_header(k.replace("_", "-"), v)
         self.end_headers(); self.wfile.write(body)
-    def rest(self, body): self.say(404 if "404" in self.path else 200, json.dumps({"error": {"message": "no " + self.path}, "path": self.path, "auth": self.headers.get("Authorization"), "body": body}).encode())
+    def rest(self, body): self.say(404 if "404" in self.path else 200, json.dumps({"error": {"message": "no " + self.path}, "path": self.path, "auth": self.headers.get("Authorization"), "body": body, **({"trace": self.headers["X-Trace"]} if "X-Trace" in self.headers else {})}).encode())
     def do_GET(self):
         # A source that asks to sign in, and its sign-in server.
         me = f"http://127.0.0.1:{sys.argv[1]}"; p = urllib.parse.urlsplit(self.path)
         if p.path == "/about": return self.say(200, json.dumps({"resource": me + "/locked", "authorization_servers": [me + "/in"], "scopes_supported": ["read"]}).encode())
         if p.path == "/.well-known/oauth-authorization-server/in": return self.say(200, json.dumps({"issuer": me + "/in", "authorization_endpoint": me + "/authorize", "token_endpoint": me + "/in/token", "registration_endpoint": me + "/register", "scopes_supported": ["read", "offline_access"]}).encode())
+        if p.path == "/api/openapi.yaml": return self.say(200, API.encode(), "application/yaml")
         if p.path == "/authorize":
             q = dict(urllib.parse.parse_qsl(p.query)); asked["code1"] = q
             return self.say(302, Location=q["redirect_uri"] + "?" + urllib.parse.urlencode({"code": "code1", "state": q["state"], "iss": me + "/in"}))
         self.rest("")
+    def do_PUT(self): self.rest(self.rfile.read(int(self.headers["Content-Length"])).decode())
     def do_POST(self):
         global opened, renewed, wiped
         raw = self.rfile.read(int(self.headers["Content-Length"]))

@@ -103,8 +103,11 @@ fn read(s: Source, h: Heard, session: str) -> Said {
 
 /// What the catalog keeps of a REST tool: how to call it.
 @derive(std.Json)
-pub struct Route { method: str, path: str, query: Vec<str>, body: bool }
+/// `joined`: the lists of the query given as a,b. `header`: the arguments sent as headers. `kind`: what the body is.
+pub struct Route { method: str, path: str, query: Vec<str>, body: bool, joined: Vec<str> = [], header: Vec<str> = [], kind: str = "application/json" }
 
+/// Whether a text holds a line end or another control character.
+pub fn odd(s: str) -> bool { for c in std.bytes.of_str(s) { if c < 32 || c == 127 { return true } }; false }
 fn plain(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
 
 /// `{name}` in the path and the query come from the arguments; `body` is sent as it is.
@@ -123,12 +126,21 @@ fn rest(s: Source, token: str, route: str, args: std.json.Value) -> Letter fails
     for q in r.query {
         let v = member(args, q)
         if v.is_null() { continue }
-        if v.is_array() { for i in 0..v.len() { asked.push("${escape(q)}=${escape(plain(v.at(i) ?? .Null))}") } } else { asked.push("${escape(q)}=${escape(plain(v))}") }
+        if v.is_array() && r.joined.contains(q) {
+            let parts: Vec<str> = []
+            for i in 0..v.len() { parts.push(escape(plain(v.at(i) ?? .Null))) }
+            asked.push("${escape(q)}=${std.text.join(parts, ",")}")
+        } else if v.is_array() { for i in 0..v.len() { asked.push("${escape(q)}=${escape(plain(v.at(i) ?? .Null))}") } } else { asked.push("${escape(q)}=${escape(plain(v))}") }
     }
     let heads = s.headers.clone()
     if !token.is_empty() { heads.push("Authorization: Bearer $token") }
+    for k in r.header {
+        let v = member(args, k)
+        // A line end would begin another header.
+        if !v.is_null() && !odd(k) && !odd(plain(v)) { heads.push("$k: ${plain(v)}") }
+    }
     let body = member(args, "body")
-    if r.body { heads.push("Content-Type: application/json") }
+    if r.body { heads.push("Content-Type: ${if odd(r.kind) { "application/json" } else { r.kind }}") }
     Letter { method: r.method, url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
 }
 

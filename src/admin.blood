@@ -117,14 +117,35 @@ fn fine_name(s: str) -> bool {
     for c in std.bytes.of_str(s) { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false } }
     !(std.bytes.of_str(s)[0] >= '0' && std.bytes.of_str(s)[0] <= '9')
 }
-/// Whether a text holds a line end or another control character.
-fn odd(s: str) -> bool { for c in std.bytes.of_str(s) { if c < 32 || c == 127 { return true } }; false }
 fn lines_of(s: str) -> Vec<str> {
     let out: Vec<str> = []
     for l in s.lines() { let w = l.trim(); if !w.is_empty() && !out.contains(w) { out.push(w.clone()) } }
     out
 }
 fn source_of(b: Book, name: str) -> Option<Source> { for s in b.settings.sources { if s.name == name { return .Some(s.clone()) } }; .None }
+
+/// Reads the description of an HTTP API: the address its calls go to, and what DIR/rest/NAME.json will hold. Or what is wrong.
+fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.sys.Process } {
+    let got = carry(h.door, [Letter { method: "GET", url: url.clone(), heads: ["Accept: application/json, application/yaml;q=0.9, */*;q=0.5"], body: "" }])[0].clone()
+    if got.status != 200 { return .Err(if got.status == 0 { "The description could not be fetched: ${got.body}" } else { "The description could not be fetched: HTTP ${got.status}" }) }
+    let cmd = std.sys.argv_command(["${h.bin}/magma-run", "describe"])
+    cmd.env = .Some([])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { _ => return .Err("the runner does not start") }
+    child.write_all(std.bytes.of_str("[${quote(got.body)},${quote(url)}]\n")) ?? ()
+    let rx = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + 40000000000
+    while rx.is_empty() || rx.view_of()[rx.len() - 1] != '\n' {
+        let now = std.sys.Clock.now()
+        if now >= end || (child.read_stdout_within(mut rx, end - now) catch { _ => 0 }) == 0 { break }
+    }
+    std.sys.IoChild.abort(move child)
+    let text = std.text.from_utf8_lossy(rx.view_of())
+    let v: std.json.Value = std.json.Value.parse(text) catch { _ => return .Err("the description is too big") }
+    if words(v, "t") != "done" { return .Err("The description was not read: ${words(v, "error")}.") }
+    let at = words(v, "url")
+    if odd(at) || !at.starts_with("https://") && !at.starts_with("http://") { return .Err("The description gives no address for its calls.") }
+    .Ok((at, text))
+}
 
 /// The user's word on calls that wait.
 fn judge(h: Hall, ids: Vec<str>, yes: bool) -> u64 { h.shelf.with { mut s =>
@@ -136,7 +157,7 @@ fn judge(h: Hall, ids: Vec<str>, yes: bool) -> u64 { h.shelf.with { mut s =>
 // ---- what the page is asked ----
 
 /// The answer to a browser. `again`: whether the sources must be asked for their tools.
-pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out, std.sys.Random } {
+pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out, std.sys.Random, std.sys.Process } {
     if r.path == "/style.css" { return Reply { status: "200 OK", kind: "text/css", heads: "Cache-Control: max-age=300\r\n", body: STYLE.clone() } }
     if r.path == "/icon.svg" { return Reply { status: "200 OK", kind: "image/svg+xml", heads: "Cache-Control: max-age=86400\r\n", body: ICON.clone() } }
     let now = today()
@@ -173,7 +194,7 @@ fn come_back(h: Hall, b: Book, f: web.Form, mut again: bool) -> Reply needs { Ou
     let from = f.get("iss") ?? ""
     let why = if now - trip.at > 900 { "The sign-in took more than 15 minutes: start it again." }
         else if !said.is_empty() { "The sign-in was refused: ${f.get("error_description") ?? said}" }
-        else if !from.is_empty() && from != trip.issuer { "The answer comes from another sign-in server: nothing was kept." }
+        else if !from.is_empty() && !trip.issuer.is_empty() && from != trip.issuer { "The answer comes from another sign-in server: nothing was kept." }
         else { end_sign(h, trip, f.get("code") ?? "") }
     if !why.is_empty() { return Reply { status: "400 Bad Request", body: source_page(b, s, now, why, false) } }
     let name = trip.source.clone()
@@ -205,7 +226,7 @@ fn new_key(h: Hall, name: str, fresh: bool) -> Reply needs { std.sys.Fs, std.sys
     out
 }
 
-fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs { Out, std.sys.Random } {
+fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs { Out, std.sys.Random, std.sys.Process } {
     let name = (f.get("name") ?? "").trim()
     let now = today()
     match path {
@@ -216,12 +237,20 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             let url = (f.get("url") ?? "").trim()
             let head = (f.get("header") ?? "").trim()
             let value = (f.get("value") ?? "").trim()
+            let api = f.get("kind") == .Some("api")
+            let made = ""
             let why = if !fine_name(name) { "A name has small letters, digits and _ only, and starts with a letter." }
                 else if !url.starts_with("https://") && !url.starts_with("http://") || url.contains(" ") || odd(url) { "The address must start with https:// or http://." }
                 else if head.contains(":") || head.contains(" ") || odd(head) || odd(value) || head.is_empty() != value.is_empty() { "Give both the name of the header and its value, or neither." }
-                else { change(h, "sources/$name: added", { mut set =>
+                else { "" }
+            if why.is_empty() && api { match describe(h, url) { .Ok(x) => { let (at, text) = x; url = at.clone(); made = text.clone() }, .Err(x) => why = x.clone() } }
+            if why.is_empty() { why = change(h, "sources/$name: added", { mut set =>
                     if set.sources.any({ s => s.name == name }) { "There is already a source named $name." } else {
-                        set.sources.push(Source { name: name.clone(), connection: "main", url: url.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
+                        if api {
+                            let good = try { std.sys.Fs.make_dir_all("${h.dir}/rest")?; save_private("${h.dir}/rest/$name.json", made)?; true } catch { _ => false }
+                            if !good { return "the description could not be written" }
+                        }
+                        set.sources.push(Source { name: name.clone(), connection: "main", rest: api, url: url.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
                         ""
                     } }) }
             if !why.is_empty() { return Reply { status: "400 Bad Request", body: sources_page(b, now, why) } }
@@ -232,7 +261,7 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             let why = change(h, "sources/$name: removed", { mut set => { set.sources.retain({ s => s.name != name }); "" } })
             if !why.is_empty() { return bad(why) }
             // Its token goes too: a source of the same name must not get it.
-            if fine_name(name) { std.sys.Fs.remove("${h.dir}/tokens/$name.json") ?? (); std.sys.Fs.remove("${h.dir}/tokens/$name.lock") ?? () }
+            if fine_name(name) { for x in ["tokens/$name.json", "tokens/$name.lock", "rest/$name.json"][..].to_vec() { std.sys.Fs.remove("${h.dir}/$x") ?? () } }
             again = true
             go("/sources")
         },

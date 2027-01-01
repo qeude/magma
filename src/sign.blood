@@ -33,9 +33,17 @@ fn list(v: std.json.Value, key: str) -> Vec<str> {
     out
 }
 
-fn find_server(door: str, s: Source) -> Option<Server2> needs { Out } {
+fn find_server(door: str, dir: str, s: Source) -> Option<Server2> needs { Out } {
     if s.rest && s.url.contains(".googleapis.com/") {
         return .Some(Server2 { issuer: "https://accounts.google.com", authorize: "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent", token: "https://oauth2.googleapis.com/token", register: "", resource: "", scope: "", auth: [], grants: [] })
+    }
+    if s.rest {
+        // Its description may say where.
+        let v = member(std.json.Value.parse(std.sys.Fs.read_text("$dir/rest/${s.name}.json") catch { _ => "" }) catch { _ => .Null }, "signin")
+        let authorize = words(v, "authorize")
+        let token = words(v, "token")
+        if !safe(authorize, s.url.starts_with("http://127.0.0.1:")) || !safe(token, s.url.starts_with("http://127.0.0.1:")) { return .None }
+        return .Some(Server2 { issuer: "", authorize, token, register: "", resource: "", scope: words(v, "scope"), auth: [], grants: [] })
     }
     let (origin, path) = cut(s.url)
     let near = s.url.starts_with("http://127.0.0.1:") || s.url.starts_with("http://localhost:")
@@ -67,7 +75,7 @@ fn find_server(door: str, s: Source) -> Option<Server2> needs { Out } {
 
 /// `home`: the address of the web page, with its last /. `client`, `secret`, `scope`: given by the user, or empty.
 pub fn begin_sign(door: str, dir: str, s: Source, home: str, client: str, secret: str, scope: str, now: i64) -> Gate needs { Out, std.sys.Random } {
-    let .Some(w) = find_server(door, s) else { return .Shut { why: "${s.name} does not say where to sign in. It may use a key instead." } }
+    let .Some(w) = find_server(door, dir, s) else { return .Shut { why: "${s.name} does not say where to sign in. It may use a key instead." } }
     let redirect = "${home}api/oauth/callback"
     let id = client.clone()
     let pass = secret.clone()
