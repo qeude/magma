@@ -38,7 +38,7 @@ build/magma serve DIR build
 }
 ```
 
-A client sends its key as `Authorization: Bearer KEY` to `http://127.0.0.1:4790/mcp`. A profile neither sees nor calls a tool outside its `allow`. A tool that its source marks as destructive, or that writes to an HTTP API, is refused unless the profile also names it in `risky`. Tools are read from the sources when Magma starts. `deploy/magma.service` runs it with systemd.
+A client sends its key as `Authorization: Bearer KEY` to `http://127.0.0.1:4790/mcp`. A profile neither sees nor calls a tool outside its `allow`. A tool that its source marks as destructive, or that writes to an HTTP API, is refused unless the profile also names it in `risky`. `deny` wins over both, for what no agent may do, such as sending messages: `"mail.*"`, or `"calendar.*?attendees"` for the calls that give that argument. Tools are read from the sources when Magma starts. `deploy/magma.service` runs it with systemd.
 
 In the sandbox:
 

@@ -1,7 +1,7 @@
 """Starts a server on a pretend source, and checks what an agent can and cannot do. python3 tests/check.py"""
 import concurrent.futures as cf, hashlib, http.client, json, os, pathlib, socket, subprocess, sys, tempfile, time
 root = pathlib.Path(__file__).resolve().parent.parent; d = tempfile.mkdtemp(); SP, P = 4801, 4802; KEY = "test-key"
-pathlib.Path(d, "settings.json").write_text(json.dumps({"port": P, "profiles": [{"name": "all", "key": hashlib.sha256(KEY.encode()).hexdigest(), "allow": ["*"], "risky": ["fake.user.one.drop", "web.*"]}, {"name": "few", "key": hashlib.sha256(b"few").hexdigest(), "allow": ["fake.user.one.echo", "fake.user.one.tool_1*", "web.*"]}],
+pathlib.Path(d, "settings.json").write_text(json.dumps({"port": P, "profiles": [{"name": "all", "key": hashlib.sha256(KEY.encode()).hexdigest(), "allow": ["*"], "risky": ["fake.user.one.drop", "web.*"], "deny": ["fake.user.one.tool_9*", "fake.user.one.echo?guests"]}, {"name": "few", "key": hashlib.sha256(b"few").hexdigest(), "allow": ["fake.user.one.echo", "fake.user.one.tool_1*", "web.*"]}],
   "sources": [{"name": "fake", "connection": "user.one", "url": f"http://127.0.0.1:{SP}/mcp"}, {"name": "near", "connection": "org.one", "command": ["python3", str(root / "tests/local.py")], "env": ["A=b", "PATH=/usr/bin"]},
               {"name": "web", "connection": "user.one", "url": f"http://127.0.0.1:{SP}/rest", "rest": True, "oauth": True}, {"name": "gone", "connection": "user.one", "url": "http://127.0.0.1:1/mcp"}]}))
 os.makedirs(f"{d}/tokens"); os.makedirs(f"{d}/rest")
@@ -43,6 +43,7 @@ try:
     r = run("return (await tools.describe.tool({path:'fake.user.one.slow'})).error.code", key="few"); check("a profile: no description of the others", r.get("result") == "tool_not_found", r)
     r = run("await tools.fake.user.one.slow({})", key="few"); check("a profile: no call of the others", "no tool" in r.get("error", ""), r)
     r = run(f"return [await {F}wipe({{}}), await {F}drop({{}})]"); check("a risky tool is refused, unless the profile names it", r["result"][0].get("error", {}).get("code") == "not_allowed" and r["result"][1]["ok"] is True, r)
+    r = run(f"return [await {F}tool_9({{}}), await {F}echo({{guests:['a']}}), await {F}echo({{guests:[]}}), await tools['fake.user.one.echo']({{guests:'a'}})].map(x=>x.ok)"); check("what is denied, whole or by argument", r.get("result") == [False, False, True, False], r)
     r = run("const w = tools.web.user.one; return [(await w['item.get']({id:'1'})).ok, (await w['item.add']({body:{}})).error?.code]", key="few"); check("REST: reading passes, writing is refused", r.get("result") == [True, "not_allowed"], r)
     r = run(f"return (await {F}echo({{k:3}})).data.structuredContent"); check("data given as text", r.get("result") == {"k": 3}, r)
     for name, code in {"no file, network or process": "return [typeof std,typeof os,typeof require,typeof process,typeof fetch].every(x=>x==='undefined')", "no import": "try{await import('std');return false}catch{return true}", "no import of a file": "try{await import('/etc/passwd');return false}catch{return true}"}.items(): r = run(code); check(name, r.get("result") is True, r)
