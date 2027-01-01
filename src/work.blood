@@ -34,8 +34,16 @@ fn whole(r: std.json.Value) -> str {
 fn refused(id: u64, code: str, why: str) -> str { "{\"id\":$id,\"result\":{\"ok\":false,\"error\":{\"code\":${quote(code)},\"message\":${quote(why)}}}}\n" }
 
 /// Makes the calls of one message of the code, and gives their answers. Those the user must approve go to `asks` instead, unless `agreed`.
-fn settle(h: Hall, c: Catalog, who: Profile, calls: Vec<Call>, agreed: bool, mut asks: Vec<Ask>, mut sessions: Map<str, str>) -> str needs { Hands } {
+/// The rights are those of now, not of when the run began: what the user has taken away meanwhile is refused.
+fn settle(h: Hall, c: Catalog, began: Profile, calls: Vec<Call>, agreed: bool, mut asks: Vec<Ask>, mut sessions: Map<str, str>) -> str needs { Hands } {
     let out = ""
+    let book = h.book()
+    let (who, live) = book.with { b => {
+        let w = began.clone()
+        if b.settings.profiles.find_index({ p => p.key == began.key }) is .Some(i) { w = b.settings.profiles[i].clone() } else { w.allow = [] }
+        (w, b.settings.sources.map({ s => mark(s) }))
+    } }
+    std.sync.Shared.release(move book)
     let far: Vec<Query> = []
     let made: Vec<Call> = []
     let notes: Vec<Note> = []
@@ -51,6 +59,7 @@ fn settle(h: Hall, c: Catalog, who: Profile, calls: Vec<Call>, agreed: bool, mut
             continue
         }
         let .Some(i) = c.find(who, q.path) else { out = "$out${fault(q.id, "no tool ${q.path}: use tools.search()")}"; continue }
+        if !live.contains(mark(c.sources[c.tools[i].source])) { out = "$out${refused(q.id, "not_allowed", "the source of this tool was removed or changed: run the code again")}"; continue }
         match c.leave(who, i, q.args) {
             .Go => (),
             .Never { why } => { out = "$out${refused(q.id, "not_allowed", why)}"; notes.push(Note { at, client: who.name.clone(), what: q.path.clone(), how: "forbidden" }); continue },

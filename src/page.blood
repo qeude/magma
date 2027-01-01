@@ -265,7 +265,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
     }
 }
 
-fn host_of(url: str) -> str { let (origin, _) = cut(url); origin[(origin.find("://") ?? 0) + 3..].clone() }
+fn host_of(url: str) -> str { let (origin, _) = cut(url); origin[host_at(origin)..].clone() }
 
 /// `token`: where the code they bring back is changed for a token, which the user must know when it is elsewhere.
 pub fn leave_page(name: str, url: str, token: str) -> str {

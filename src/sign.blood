@@ -9,9 +9,12 @@ struct Server2 { issuer: str, authorize: str, token: str, register: str, resourc
 
 fn random_url(n: u64) -> str needs { std.sys.Random } fails { std.sys.IoError, std.os.Errno } { std.enc.base64_str(std.sys.Random.bytes(n)?, .UrlNoPad) }
 
+/// Where the host begins in an address, or in what is none.
+fn host_at(url: str) -> u64 { if url.contains("://") { (url.find("://") ?? 0) + 3 } else { 0 } }
+
 /// scheme://host[:port] and the rest of an address.
 fn cut(url: str) -> (str, str) {
-    let from = (url.find("://") ?? 0) + 3
+    let from = host_at(url)
     let end = url.len()
     for c in ["/", "?", "#"][..].to_vec() { if (url[from..].find(c) ?? url.len()) < end - from { end = from + (url[from..].find(c) ?? 0) } }
     let rest = url[end..].clone()
@@ -21,7 +24,7 @@ fn cut(url: str) -> (str, str) {
 /// Whether an address names its host plainly: nobody is misled about where it goes, and each program reads it the same way.
 fn proper(url: str) -> bool {
     let (origin, _) = cut(url)
-    let host = origin[(origin.find("://") ?? 0) + 3..].clone()
+    let host = origin[host_at(origin)..].clone()
     for c in std.bytes.of_str(host) { if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == ':' || c == '-' || c == '_' || c == '[' || c == ']') { return false } }
     !host.is_empty() && !odd(url) && !url.contains(" ")
 }
@@ -75,7 +78,7 @@ fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs
     let places: Vec<str> = [if first.status == 401 && first.session.starts_with("$origin/") { first.session.clone() } else { "" }, "$origin/.well-known/oauth-protected-resource$path", "$origin/.well-known/oauth-protected-resource"]
     for v in look(door, verb, places) { if about.is_null() && !list(v, "authorization_servers").is_empty() { about = v.clone() } }
     let resource = words(about, "resource")
-    if !resource.is_empty() && !holds(resource, s.url) { return .Err("${s.name} says that its tokens are for $resource, which is not its address: nothing was sent. If you know that address, add the source there instead.") }
+    if !resource.is_empty() && !holds(resource, s.url) || !resource.is_empty() && !proper(resource) { return .Err("${s.name} says that its tokens are for $resource, which is not its address: nothing was sent. If you know that address, add the source there instead.") }
     let servers = list(about, "authorization_servers")
     let issuer = if servers.is_empty() { origin.clone() } else { servers[0].clone() }
     if !safe(issuer, near) { return .Err(mute) }

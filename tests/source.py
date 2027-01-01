@@ -36,6 +36,8 @@ class H(BaseHTTPRequestHandler):
         if p.path == "/.well-known/oauth-authorization-server/in": return self.say(200, json.dumps({"issuer": me + "/in", "authorization_endpoint": me + "/authorize", "token_endpoint": me + "/in/token", "registration_endpoint": me + "/register", "scopes_supported": ["read", "offline_access"]}).encode())
         if p.path == "/api/openapi.yaml": return self.say(200, API.encode(), "application/yaml")
         if p.path == "/api/evil.json": return self.say(200, API.replace("//127.0.0.1:1/", "//127.0.0.1:@127.0.0.2:1/").encode())
+        if p.path == "/api/host.json": return self.say(200, API.replace("/rest/{v}/", "https://127.0.0.1:1?.googleapis.com").encode())
+        if p.path == "/short": return self.say(200, json.dumps({"resource": "a", "authorization_servers": [me + "/in"]}).encode())
         if p.path == "/api/google.json": return self.say(200, json.dumps({"kind": "discovery#restDescription", "discoveryVersion": "v1", "rootUrl": me + "/", "servicePath": "rest/", "methods": {"a": {"id": "a", "httpMethod": "GET 9999 0 0", "path": "a"}, "b": {"id": "b", "httpMethod": "get", "path": "b"}}}).encode())
         if p.path == "/authorize":
             q = dict(urllib.parse.parse_qsl(p.query)); asked["code1"] = q
@@ -54,6 +56,7 @@ class H(BaseHTTPRequestHandler):
             good = f["client_id"] == q.get("client_id") == "c1" and f["redirect_uri"] == q["redirect_uri"] and f["resource"] == q["resource"] and q["scope"] == "read offline_access" and base64.urlsafe_b64encode(hashlib.sha256(f["code_verifier"].encode()).digest()).rstrip(b"=").decode() == q["code_challenge"]
             return self.say(200, json.dumps({"access_token": "inside", "refresh_token": "r", "expires_in": 2**63 - 1}).encode()) if good else self.say(400, b'{"error":"invalid_grant","error_description":"no good"}')
         if self.path == "/locked" and self.headers.get("Authorization") != "Bearer inside": return self.say(401, WWW_Authenticate=f'Bearer resource_metadata="http://127.0.0.1:{sys.argv[1]}/about"')
+        if self.path == "/brief": return self.say(401, WWW_Authenticate=f'Bearer resource_metadata="http://127.0.0.1:{sys.argv[1]}/short"')
         if self.path == "/other": return self.say(401, WWW_Authenticate=f'Bearer resource_metadata="http://127.0.0.1:{sys.argv[1]}/odd"')
         if self.path.startswith("/rest"): return self.rest(raw.decode())
         m = json.loads(raw); w = m["method"]; s = self.headers.get("Mcp-Session-Id")

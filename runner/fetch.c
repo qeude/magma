@@ -141,6 +141,7 @@ static int take(CURLM *m, int i) {
   t->heads = curl_slist_append(t->heads, "Expect:");
   CURL *c = curl_easy_init(); curl_easy_setopt(c, CURLOPT_URL, url); curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https"); curl_easy_setopt(c, CURLOPT_HTTPHEADER, t->heads);
   curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, verb); if (b || !strcmp(verb, "POST")) { curl_easy_setopt(c, CURLOPT_POSTFIELDS, t->send); curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)b); }
+  if (!strcmp(verb, "HEAD")) curl_easy_setopt(c, CURLOPT_NOBODY, 1L);   // otherwise it waits for a body that never comes
   curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_body); curl_easy_setopt(c, CURLOPT_WRITEDATA, t); curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_head); curl_easy_setopt(c, CURLOPT_HEADERDATA, t);
   curl_easy_setopt(c, CURLOPT_TIMEOUT, soon ? 12L : 120L); curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, soon ? 6L : 15L); curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, ""); curl_easy_setopt(c, CURLOPT_PRIVATE, t); curl_easy_setopt(c, CURLOPT_ERRORBUFFER, t->err);
   curl_easy_setopt(c, CURLOPT_PIPEWAIT, far ? 0L : 1L); curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);

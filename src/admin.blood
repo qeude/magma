@@ -74,18 +74,23 @@ fn missed(mut a: Admin, who: str, now: i64) {
     }
 }
 
+fn pardon(mut a: Admin, who: str) {
+    let _ = a.misses.remove(who)
+    if a.misses.lookup("") is .Some(m) { a.misses.insert("", Miss { n: if m.n > 0 { m.n - 1 } else { 0 }, at: m.at }) }
+}
+
 fn enter(h: Hall, b: Book, head: str, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let given = f.get("password") ?? ""
     let now = today()
     let who = caller(head)
     // The stretching takes a while: done before the lock, which the other pages need.
-    let (salt, wait) = h.desk.with { mut a => (a.box.salt.clone(), barred(a, who, now)) }
+    // Counted as wrong until it proves right, so that many at once count too.
+    let (salt, wait) = h.desk.with { mut a => { let shut = barred(a, who, now); if !shut { missed(mut a, who, now) }; (a.box.salt.clone(), shut) } }
     if wait { return Reply { status: "429 Too Many Requests", body: login_page(false, "Too many wrong tries. Wait a minute.") } }
     if !salt.is_empty() {
         let mine = stretch(given, salt)
         return h.desk.with { mut a =>
-            if !a.box.hash.is_empty() && same(a.box.hash, mine) { let _ = a.misses.remove(who); admit(h, mut a, b) } else {
-                missed(mut a, who, now)
+            if !a.box.hash.is_empty() && same(a.box.hash, mine) { pardon(mut a, who); admit(h, mut a, b) } else {
                 Reply { status: "403 Forbidden", body: login_page(false, "Wrong password.") }
             }
         }
@@ -96,17 +101,26 @@ fn enter(h: Hall, b: Book, head: str, f: web.Form) -> Reply needs { std.sys.Fs, 
     let code = (f.get("code") ?? "").trim()
     h.desk.with { mut a =>
         if a.code.is_empty() || !same(a.code, code) {
-            missed(mut a, who, now)
             Reply { status: "403 Forbidden", body: login_page(a.box.hash.is_empty(), "Wrong setup code.") }
         } else {
             a.box.salt = fresh.clone()
             a.box.hash = mine.clone()
             a.code = ""
-            let _ = a.misses.remove(who)
+            pardon(mut a, who)
             std.sys.Fs.remove("${h.dir}/setup-code") ?? ()
             admit(h, mut a, b)
         }
     }
+}
+
+/// Declines the calls that wait for a source or from a client that is no more.
+fn prune(h: Hall) {
+    let book = h.book()
+    book.with { b => h.shelf.with { mut s => for id in s.held.keys() { if s.held.lookup(id) is .Some(x) { if x.said is .Waits {
+        let source = x.path[..x.path.find(".") ?? 0].clone()
+        if !b.settings.sources.any({ y => y.name == source }) || !b.settings.profiles.any({ p => p.key == x.who }) { let y = x.clone(); y.said = .No; s.held.insert(id.clone(), y) }
+    } } } } }
+    std.sync.Shared.release(move book)
 }
 
 /// Changes the settings as they are on the disk now, and opens the new book. What went wrong, "" when nothing did.
@@ -121,6 +135,7 @@ fn change(h: Hall, what: str, with: |mut Settings| -> str) -> str needs { std.sy
     }
     if why.is_empty() {
         if !h.reopen() { return "the new settings could not be read" }
+        prune(h)
         write_notes(h, [Note { at: today(), client: "web page", what: what.clone(), how: "changed" }])
     }
     why
@@ -137,6 +152,9 @@ fn lines_of(s: str) -> Vec<str> {
     out
 }
 fn source_of(b: Book, name: str) -> Option<Source> { for s in b.settings.sources { if s.name == name { return .Some(s.clone()) } }; .None }
+
+/// Whether an address leads to this machine or to a private network.
+fn inner(h: Hall, url: str) -> bool needs { Out } { let r = carry(h.door, [Letter { method: "!HEAD", url: url.clone(), heads: [], body: "" }])[0].clone(); r.status == 0 && r.body == "a private address" }
 
 /// Reads the description of an HTTP API: the address its calls go to, and what DIR/rest/NAME.json will hold. Or what is wrong.
 fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.sys.Process } {
@@ -159,6 +177,8 @@ fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.s
     if words(v, "t") != "done" { return .Err("The description was not read: ${words(v, "error")}.") }
     let at = words(v, "url")
     if !proper(at) || !at.starts_with("https://") && !at.starts_with("http://") { return .Err("The description gives no address for its calls.") }
+    // A description from the internet has no business in this network; one of this network may speak of it.
+    if inner(h, at) && !inner(h, url) { return .Err("The description sends its calls to ${host_of(at)}, a private address, and does not come from one itself.") }
     .Ok((at, text))
 }
 
