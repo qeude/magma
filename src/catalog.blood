@@ -17,7 +17,9 @@ pub struct Source {
 /// `risky`: the same, for the tools that destroy or change something. They are refused unless they are here too.
 /// `deny`: the same, for what is refused whatever the rest says. `PATH?NAME` refuses only the calls that give the argument NAME.
 @derive(std.Json)
-pub struct Profile { name: str, key: str, allow: Vec<str>, risky: Vec<str> = [], deny: Vec<str> = [] }
+pub struct Profile { name: str, key: str, allow: Vec<str>, risky: Vec<str> = [], ask: Vec<str> = [], deny: Vec<str> = [] }
+/// What becomes of a call.
+pub enum Leave { Go, Ask, Never { why: str } }
 @derive(std.Json)
 pub struct Settings { port: u64, profiles: Vec<Profile>, sources: Vec<Source> }
 
@@ -109,24 +111,33 @@ pub fn Catalog.find(c: Catalog, who: Profile, path: str) -> Option<u64> {
     .None
 }
 
-/// Why the profile may not make this call to a tool it sees, "" when it may.
-pub fn Catalog.refusal(c: Catalog, who: Profile, i: u64, args: std.json.Value) -> str {
-    let path = c.path(i)
-    for d in who.deny {
+/// The first of `all`, each PATH or PATH?ARGUMENT, that this call falls under; "" when none.
+fn caught(all: Vec<str>, path: str, args: std.json.Value) -> str {
+    for d in all {
         let mark = d.find("?") ?? d.len()
         if !covers([d[..mark].clone()], path) { continue }
-        if mark == d.len() { return "$path is forbidden to this client. Do not look for a way around: tell the user" }
-        let name = d[mark + 1..].clone()
+        if mark == d.len() { return d.clone() }
         // Given but empty, it asks for nothing.
-        let given = member(args, name)
-        if !given.is_null() && !(given.is_array() && given.len() == 0) { return "$path with `$name` is forbidden to this client. Do not look for a way around: call it without, or tell the user" }
+        let given = member(args, d[mark + 1..].clone())
+        if !given.is_null() && !(given.is_array() && given.len() == 0) { return d.clone() }
     }
-    if !c.tools[i].risky || covers(who.risky, path) { "" } else { "$path can destroy or change something, and this client may not call it. Do not look for a way around: tell the user, who can add it to `risky` in the client's profile" }
+    ""
+}
+
+/// Whether the profile may make this call to a tool it sees.
+pub fn Catalog.leave(c: Catalog, who: Profile, i: u64, args: std.json.Value) -> Leave {
+    let path = c.path(i)
+    let no = caught(who.deny, path, args)
+    if !no.is_empty() {
+        let with = if no.contains("?") { " with `${no[(no.find("?") ?? 0) + 1..]}`" } else { "" }
+        return .Never { why: "$path$with is forbidden to this client. Do not look for a way around: tell the user" }
+    }
+    if !caught(who.ask, path, args).is_empty() || c.tools[i].risky && !covers(who.risky, path) { .Ask } else { .Go }
 }
 
 pub fn Catalog.describe(c: Catalog, who: Profile, path: str) -> str needs { std.sys.Fs } {
     let .Some(i) = c.find(who, path) else { return "{\"error\":{\"code\":\"tool_not_found\",\"message\":${quote("no tool $path: use tools.search()")}}}" }
     let t = c.tools[i].clone()
     let output = c.part(t.at + t.input, t.output)
-    "{\"path\":${quote(path)},\"name\":${quote(t.name)},\"description\":${quote(t.about)},\"inputSchema\":${c.part(t.at, t.input)},\"outputSchema\":${if output.is_empty() { "null" } else { output }},\"annotations\":{\"risky\":${t.risky},\"allowed\":${c.refusal(who, i, .Null).is_empty()}}}"
+    "{\"path\":${quote(path)},\"name\":${quote(t.name)},\"description\":${quote(t.about)},\"inputSchema\":${c.part(t.at, t.input)},\"outputSchema\":${if output.is_empty() { "null" } else { output }},\"annotations\":{\"risky\":${t.risky},\"call\":${quote(match c.leave(who, i, .Null) { .Go => "allowed", .Ask => "the user must approve", .Never { .. } => "forbidden" })}}}"
 }

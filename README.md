@@ -4,7 +4,7 @@
 
 A small gateway between AI agents and their tools, written in [Blood](https://blood-lang.org).
 
-An agent connects to Magma as one MCP server and gets one tool, `execute`. It sends a few lines of TypeScript, which find and call the tools of every source behind it. The agent's context holds one tool instead of hundreds, and the keys of the sources never reach the agent.
+An agent connects to Magma as one MCP server and gets `execute`. It sends a few lines of TypeScript, which find and call the tools of every source behind it. The agent's context holds two small tools instead of hundreds, and the keys of the sources never reach the agent.
 
 At rest the whole takes about 4 MB of memory with 1000 tools. What needs more starts at the first question and leaves after 90 seconds of rest.
 
@@ -38,7 +38,7 @@ build/magma serve DIR build
 }
 ```
 
-A client sends its key as `Authorization: Bearer KEY` to `http://127.0.0.1:4790/mcp`. A profile neither sees nor calls a tool outside its `allow`. A tool that its source marks as destructive, or that writes to an HTTP API, is refused unless the profile also names it in `risky`. `deny` wins over both, for what no agent may do, such as sending messages: `"mail.*"`, or `"calendar.*?attendees"` for the calls that give that argument. Tools are read from the sources when Magma starts. `deploy/magma.service` runs it with systemd.
+A client sends its key as `Authorization: Bearer KEY` to `http://127.0.0.1:4790/mcp`. A profile neither sees nor calls a tool outside its `allow`. A tool that its source marks as destructive, or that writes to an HTTP API, waits for the user's approval unless the profile also names it in `risky`. `ask` adds calls that must be approved though their source does not mark them, such as sending messages: `"mail.*"`, or `"calendar.*?attendees"` for the calls that give that argument. `deny`, written the same way, wins over everything and forbids. Tools are read from the sources when Magma starts. `deploy/magma.service` runs it with systemd.
 
 In the sandbox:
 
@@ -48,6 +48,12 @@ const r = await tools[items[0].path]({ query: 'limits' });
 return r.ok ? r.data : r.error;
 ```
 
+### Approval
+
+A call that needs approval is not made. Magma keeps it as it was asked and gives the agent an id. The agent shows the call to the user, then calls the second tool, `resume`, with `accept` or `decline`. Magma makes exactly the call it kept, once, within an hour; a restart forgets those that wait.
+
+Magma cannot see the user: it relies on the agent to ask, and a misled agent could approve its own call. `resume` is marked as destructive, so a client that confirms such tools will ask too. Put what must never happen in `deny`.
+
 ## How it works
 
 - `src/`: the server. One thread for the connections, four for the runs.
@@ -55,11 +61,11 @@ return r.ok ? r.data : r.error;
 - `runner/fetch.c`: talks to the sources with libcurl, keeps the connections open and runs the local servers. `runner/wait.c` starts it at the first question.
 - `tests/check.py`: what an agent can and cannot do, on pretend sources.
 
-Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. An agent calls what its profile allows without asking anyone, and a source may forget to mark a tool as destructive: keep `allow` short.
+Magma listens on 127.0.0.1 and speaks plain HTTP. Put HTTPS in front of it, and do not open it to the internet. A source may forget to mark a tool as destructive: keep `allow` short.
 
 ## Not there yet
 
-OAuth sign-in (a token must come from elsewhere), OpenAPI documents, asking a person before a sensitive call, and a web page.
+OAuth sign-in (a token must come from elsewhere), OpenAPI documents, and a web page, where approval would not go through the agent.
 
 ## Licence
 

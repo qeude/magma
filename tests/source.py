@@ -1,7 +1,7 @@
 """A pretend MCP server: 1000 tools with real-sized schemas, sessions, answers as JSON or as a stream."""
 import json, sys, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-sessions = set(); opened = 0; renewed = 0
+sessions = set(); opened = 0; renewed = 0; wiped = 0
 props = {f"field_{i}": {"type": "string", "description": "What this field is for, in a sentence of a usual length."} for i in range(12)}
 TOOLS = [{"name": f"tool_{i}", "description": f"Does the thing number {i} to a repository, an issue or a message. " * 3, "inputSchema": {"type": "object", "properties": props, "required": ["field_0"]}} for i in range(1000)]
 TOOLS += [{"name": n, "description": n, "inputSchema": {"type": "object"}, "annotations": {"destructiveHint": n in ("wipe", "drop")}} for n in ("wipe", "drop", "slow", "echo", "broken", "stream", "forget", "big")]
@@ -15,7 +15,7 @@ class H(BaseHTTPRequestHandler):
     def rest(self, body): self.say(404 if "404" in self.path else 200, json.dumps({"path": self.path, "auth": self.headers.get("Authorization"), "body": body}).encode())
     def do_GET(self): self.rest("")
     def do_POST(self):
-        global opened, renewed
+        global opened, renewed, wiped
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/token":
             if raw.decode() != f"grant_type=refresh_token&refresh_token=r{renewed}&client_id=c&client_secret=s%26": return self.say(400)
@@ -30,6 +30,7 @@ class H(BaseHTTPRequestHandler):
         r = {"tools": TOOLS}; kind = "application/json"
         if w == "tools/call":
             n, a = m["params"]["name"], m["params"]["arguments"]; r = {"content": [{"type": "text", "text": json.dumps(a)}]}
+            if n == "wipe": wiped += 1; r["content"][0]["text"] = json.dumps({"wiped": wiped, "args": a})
             if n == "slow": time.sleep(1)
             if n == "broken": r["isError"] = True
             if n == "forget": sessions.clear()

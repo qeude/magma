@@ -1,7 +1,7 @@
 """Starts a server on a pretend source, and checks what an agent can and cannot do. python3 tests/check.py"""
 import concurrent.futures as cf, hashlib, http.client, json, os, pathlib, socket, subprocess, sys, tempfile, time
 root = pathlib.Path(__file__).resolve().parent.parent; d = tempfile.mkdtemp(); SP, P = 4801, 4802; KEY = "test-key"
-pathlib.Path(d, "settings.json").write_text(json.dumps({"port": P, "profiles": [{"name": "all", "key": hashlib.sha256(KEY.encode()).hexdigest(), "allow": ["*"], "risky": ["fake.user.one.drop", "web.*"], "deny": ["fake.user.one.tool_9*", "fake.user.one.echo?guests"]}, {"name": "few", "key": hashlib.sha256(b"few").hexdigest(), "allow": ["fake.user.one.echo", "fake.user.one.tool_1*", "web.*"]}],
+pathlib.Path(d, "settings.json").write_text(json.dumps({"port": P, "profiles": [{"name": "all", "key": hashlib.sha256(KEY.encode()).hexdigest(), "allow": ["*"], "risky": ["fake.user.one.drop", "web.*"], "ask": ["fake.user.one.tool_8", "fake.user.one.echo?to"], "deny": ["fake.user.one.tool_9*", "fake.user.one.echo?guests"]}, {"name": "few", "key": hashlib.sha256(b"few").hexdigest(), "allow": ["fake.user.one.echo", "fake.user.one.tool_1*", "web.*"]}],
   "sources": [{"name": "fake", "connection": "user.one", "url": f"http://127.0.0.1:{SP}/mcp"}, {"name": "near", "connection": "org.one", "command": ["python3", str(root / "tests/local.py")], "env": ["A=b", "PATH=/usr/bin"]},
               {"name": "web", "connection": "user.one", "url": f"http://127.0.0.1:{SP}/rest", "rest": True, "oauth": True}, {"name": "gone", "connection": "user.one", "url": "http://127.0.0.1:1/mcp"}]}))
 os.makedirs(f"{d}/tokens"); os.makedirs(f"{d}/rest")
@@ -13,6 +13,7 @@ def rss(): return next(int(l.split()[1]) for l in open(f"/proc/{srv.pid}/status"
 def rpc(body, key=KEY, raw=None, c=None):
     c = c or http.client.HTTPConnection("127.0.0.1", P, timeout=60); c.request("POST", "/mcp", raw or json.dumps(body), {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}); r = c.getresponse(); return r.status, r.read()
 def run(code, **k): s, b = rpc({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "execute", "arguments": {"code": code}}}, **k); return json.loads(b)["result"]["structuredContent"]
+def resume(ids, action="accept", **k): s, b = rpc({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "resume", "arguments": {"ids": ids, "action": action}}}, **k); m = json.loads(b); return m.get("result", {}).get("structuredContent") or m
 bad = 0
 def check(name, ok, got=""):
     global bad; bad += not ok; print("ok  " if ok else "FAIL", name, "" if ok else str(got)[:300], flush=True)
@@ -42,9 +43,17 @@ try:
     r = run("return [(await tools.search({query:''})).total, (await tools.fake.user.one.echo({})).ok]", key="few"); check("a profile sees its tools only", r.get("result") == [114, True], r)
     r = run("return (await tools.describe.tool({path:'fake.user.one.slow'})).error.code", key="few"); check("a profile: no description of the others", r.get("result") == "tool_not_found", r)
     r = run("await tools.fake.user.one.slow({})", key="few"); check("a profile: no call of the others", "no tool" in r.get("error", ""), r)
-    r = run(f"return [await {F}wipe({{}}), await {F}drop({{}})]"); check("a risky tool is refused, unless the profile names it", r["result"][0].get("error", {}).get("code") == "not_allowed" and r["result"][1]["ok"] is True, r)
+    r = run(f"return [await {F}wipe({{x:1}}), await {F}drop({{}})]"); W = r.get("waiting") or [{}]; check("a risky tool waits for the user, unless the profile names it", r["status"] == "needs_approval" and r["result"][0]["error"]["code"] == "needs_approval" and r["result"][1]["ok"] is True and W[0].get("arguments") == {"x": 1}, r)
+    i = W[0]["id"]; r = resume([i], key="few"); check("approval: not by another client", r["calls"][0]["result"]["error"]["code"] == "unknown", r)
+    with cf.ThreadPoolExecutor(4) as x: rs = list(x.map(lambda _: resume([i]), range(4)))
+    good = [r for r in rs if r["status"] == "completed"]; check("approval: the call as it was asked, made once", len(good) == 1 and good[0]["calls"][0]["result"]["data"]["structuredContent"] == {"wiped": 1, "args": {"x": 1}}, rs)
+    r = run(f"await {F}echo({{to:'a'}}); await {F}tool_8({{}}); await {F}echo({{}}); return 1"); W = r.get("waiting", []); check("approval: by profile or argument, told even when the code says nothing", r["status"] == "needs_approval" and [w["path"][-6:] for w in W] == ["e.echo", "tool_8"], r)
+    r = resume([W[0]["id"]], "decline"); s = resume([W[0]["id"]]); check("approval: declined, then gone", r["calls"][0].get("declined") is True and s["status"] == "failed", [r, s])
+    r = resume([W[1]["id"], "nope"]); check("approval: several ids, each its answer", r["calls"][0]["result"]["ok"] is True and r["calls"][1]["result"]["ok"] is False, r)
+    r = [resume([]), resume(["a"], "yes"), resume("a")]; check("approval: a wrong question", all("error" in x for x in r), r)
     r = run(f"return [await {F}tool_9({{}}), await {F}echo({{guests:['a']}}), await {F}echo({{guests:[]}}), await tools['fake.user.one.echo']({{guests:'a'}})].map(x=>x.ok)"); check("what is denied, whole or by argument", r.get("result") == [False, False, True, False], r)
-    r = run("const w = tools.web.user.one; return [(await w['item.get']({id:'1'})).ok, (await w['item.add']({body:{}})).error?.code]", key="few"); check("REST: reading passes, writing is refused", r.get("result") == [True, "not_allowed"], r)
+    r = run("const w = tools.web.user.one; return [(await w['item.get']({id:'1'})).ok, (await w['item.add']({body:{}})).error?.code]", key="few"); check("REST: reading passes, writing waits for the user", r.get("result") == [True, "needs_approval"], r)
+    r = run("for(let i=0;i<300;i++) await tools.fake.user.one.wipe({}); return (await tools.fake.user.one.wipe({})).error.code"); check("approval: no more than 200 wait, one did already", len(r.get("waiting", [])) == 199 and r["result"] == "not_allowed", str(r)[:200])
     r = run(f"return (await {F}echo({{k:3}})).data.structuredContent"); check("data given as text", r.get("result") == {"k": 3}, r)
     for name, code in {"no file, network or process": "return [typeof std,typeof os,typeof require,typeof process,typeof fetch].every(x=>x==='undefined')", "no import": "try{await import('std');return false}catch{return true}", "no import of a file": "try{await import('/etc/passwd');return false}catch{return true}"}.items(): r = run(code); check(name, r.get("result") is True, r)
     for name, code in {"too much memory": "let a=[];for(;;)a.push(new Array(1e5).fill(1))", "deep recursion": "const f=()=>f()+1;return f()", "a circular result": "const a={};a.a=a;return a", "a promise that never ends, with no call": "await new Promise(()=>{})" , "a syntax error": "return fo("}.items():
