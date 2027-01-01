@@ -6,7 +6,7 @@ pub const MAX_BODY: u64 = 4194304
 
 pub struct Request { method: str, path: str, query: str, head: str, body: str }
 /// An answer that is not to an agent.
-pub struct Reply { status: str, kind: str = "text/html; charset=utf-8", heads: str = "", body: str = "" }
+pub struct Reply { status: str, kind: str = "text/html; charset=utf-8", heads: str = "", body: str = "", policy: str = STRICT }
 pub enum Parsed { More, Bad, Got { request: Request, used: u64 } }
 
 /// The value of a header, "" when absent.
@@ -43,7 +43,10 @@ pub fn answer(mut out: std.bytes.Bytes, status: str, extra: str, body: str) {
     out.push_str(body)
 }
 
+/// What a page of Magma may load: its own style and icon, and the page of an agent in a frame.
+pub const STRICT: str = "default-src 'none'; style-src 'self'; img-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
 pub fn answer_page(mut out: std.bytes.Bytes, r: Reply) {
-    out.push_str("HTTP/1.1 ${r.status}\r\nContent-Type: ${r.kind}\r\nContent-Length: ${r.body.len()}\r\nContent-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\nReferrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n${if r.heads.contains("Cache-Control") { "" } else { "Cache-Control: no-store\r\n" }}${r.heads}\r\n")
+    out.push_str("HTTP/1.1 ${r.status}\r\nContent-Type: ${r.kind}\r\nContent-Length: ${r.body.len()}\r\nContent-Security-Policy: ${r.policy}\r\nReferrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\n${if r.heads.contains("Cache-Control") { "" } else { "Cache-Control: no-store\r\n" }}${r.heads}\r\n")
     out.push_str(r.body)
 }

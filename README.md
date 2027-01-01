@@ -70,6 +70,10 @@ An agent that can read Magma's folder, or use the browser where you are signed i
 
 Written on the server, without JavaScript or anything from elsewhere. It shows the calls that wait, the sources with their state, the clients with their rights, and the journal. The password is kept as a PBKDF2 hash; five wrong ones in a row close the sign-in for a minute. To choose another, stop Magma, delete `DIR/admin.json` and start it again. A local server, which runs a command, can be added in `settings.json` only.
 
+### Pages
+
+An agent can keep an HTML page for you, such as a report or a chart, with `tools.pages.save({ name, title, html })`. You open it on the web page. It runs in a frame that gives it no network, no form and no access to your session.
+
 ### Journal
 
 `DIR/journal.jsonl` has a line for each call: when, which client, which tool, whether it was done, failed, was forbidden, approved or declined. It does not hold the arguments nor the answers.

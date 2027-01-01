@@ -43,6 +43,13 @@ fn settle(h: Hall, c: Catalog, who: Profile, calls: Vec<Call>, agreed: bool, mut
     for q in calls {
         if q.path == "search" { out = "$out{\"id\":${q.id},\"result\":${c.search(who, q.args)}}\n"; continue }
         if q.path == "describe.tool" { out = "$out{\"id\":${q.id},\"result\":${c.describe(who, words(q.args, "path"))}}\n"; continue }
+        if q.path == "pages.save" || q.path == "pages.list" || q.path == "pages.remove" {
+            let book = h.book()
+            let said = book.with { b => leaf_call(h, who.name, page_of(b), q.path, q.args) }
+            std.sync.Shared.release(move book)
+            out = "$out{\"id\":${q.id},\"result\":$said}\n"
+            continue
+        }
         let .Some(i) = c.find(who, q.path) else { out = "$out${fault(q.id, "no tool ${q.path}: use tools.search()")}"; continue }
         match c.leave(who, i, q.args) {
             .Go => (),

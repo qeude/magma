@@ -9,8 +9,8 @@ fn frame(title: str, here: str, body: (mut web.View<()>) -> ()) -> str {
         if !here.is_empty() {
             v.el("header", class: "bar") { v =>
                 v.link("/", class: "brand") { v => { v.el("img") { v => { v.attr("src", "/icon.svg"); v.attr("alt", "") } }; v.text("Magma") } }
-                v.nav(label: "Pages") { v =>
-                    for l in [("/", "Approvals"), ("/sources", "Sources"), ("/clients", "Clients"), ("/journal", "Journal")][..].to_vec() {
+                v.nav(label: "Sections") { v =>
+                    for l in [("/", "Approvals"), ("/sources", "Sources"), ("/clients", "Clients"), ("/pages", "Pages"), ("/journal", "Journal")][..].to_vec() {
                         let (to, name) = l
                         v.link(to) { v => { if to == here { v.attr("aria-current", "page") }; v.text(name) } }
                     }

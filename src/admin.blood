@@ -174,10 +174,19 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
         "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "Refresh: 60\r\n" }, body: waiting_page(b, w, last_notes(h.dir, 400), now) } },
         "/sources" => Reply { status: "200 OK", body: sources_page(b, now, "") },
         "/clients" => Reply { status: "200 OK", body: clients_page(b, "") },
+        "/pages" => Reply { status: "200 OK", body: leaves_page(leaves(h.dir), now) },
         "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, 300), now) },
         "/api/oauth/callback" => come_back(h, b, f, mut again),
         _ => {
             if r.path.starts_with("/sources/") { if source_of(b, name) is .Some(s) { return Reply { status: "200 OK", body: source_page(b, s, now, "", false) } } }
+            if r.path.starts_with("/pages/") { for l in leaves(h.dir) {
+                if r.path == "/pages/${l.id}" { return Reply { status: "200 OK", body: leaf_page(l, now) } }
+                if r.path == "/pages/${l.id}/raw" {
+                    // In its frame only: alone, it could pass for a page of Magma.
+                    if header(r.head, "sec-fetch-dest") != "iframe" { return go("/pages/${l.id}") }
+                    return Reply { status: "200 OK", policy: JAIL, body: std.sys.Fs.read_text("${h.dir}/pages/${l.id}.html") catch { _ => "" } }
+                }
+            } }
             if r.path.starts_with("/clients/") { for p in b.settings.profiles { if p.name == name { return Reply { status: "200 OK", body: client_page(p, "", "") } } } }
             Reply { status: "404 Not Found", body: nothing_here() }
         },
@@ -232,6 +241,7 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
     match path {
         "/answer" => { let _ = judge(h, f.all("id"), f.get("say") == .Some("yes")); go("/") },
         "/logout" => { h.desk.with { mut a => { a.box.passes = []; save_private("${h.dir}/admin.json", std.json.encode(a.box)) ?? () } }; go("/login") },
+        "/pages/remove" => { h.desk.with { mut _a => drop_leaf(h.dir, f.get("id") ?? "") }; go("/pages") },
         "/sources/refresh" => { again = true; go("/sources") },
         "/sources/add" => {
             let url = (f.get("url") ?? "").trim()
