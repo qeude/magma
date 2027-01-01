@@ -4,6 +4,7 @@ namespace magma
 pub const KEPT: u64 = 3600000000000   // ns a call waits for the user
 const PAUSED: u64 = 24                // runs that may wait at once: the other workers stay free
 const ASKED: u64 = 50                 // calls that one run may leave waiting at once
+const BEFORE: u64 = 200               // answered calls of one run whose ids stay known
 
 pub enum Word { Waits, Yes, No }
 /// A call kept as it was asked.
@@ -17,8 +18,11 @@ pub fn Shelf.keep(mut s: Shelf, run: u64, ids: Vec<str>, all: Vec<Held>) -> bool
     let runs: Vec<u64> = []
     for h in s.held.values() { if !runs.contains(h.run) { runs.push(h.run) } }
     if all.len() > ASKED || !runs.contains(run) && runs.len() >= PAUSED { return false }
-    // Those it asked before are answered: only the last ones are known, for the request that comes for their result.
-    for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run { let _ = s.held.remove(id) } } }
+    // Those it asked before are answered. Their ids stay known, for a request that comes late for what followed them.
+    let old: Vec<(i64, str)> = []
+    for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run { let y = h.clone(); y.args = ""; old.push((y.since, id.clone())); s.held.insert(id.clone(), y) } } }
+    old.sort_by({ a, b => a.0.cmp(b.0) })
+    if old.len() > BEFORE { for x in old[..old.len() - BEFORE].to_vec() { let _ = s.held.remove(x.1) } }
     for i in 0..ids.len() { s.held.insert(ids[i].clone(), all[i].clone()) }
     true
 }

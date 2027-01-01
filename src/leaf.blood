@@ -61,21 +61,21 @@ pub fn drop_leaf(dir: str, id: str) needs { std.sys.Fs } {
 pub const JAIL: str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
 pub fn leaves_page(all: Vec<Leaf>, now: i64) -> str {
-    frame("Pages", "/pages") { v =>
+    frame("/pages") { v =>
         title(mut v, "Pages", "Written by your agents with tools.pages.save(). They reach neither the network nor your session.")
-        v.section(class: "panel") { v => if all.is_empty() { v.p(class: "sub") { v => v.text("None yet. Ask an agent to save a page here.") } } else { v.div(class: "scroll") { v => v.table { v =>
-            v.thead { v => v.tr { v => { v.th { v => v.text("Page") }; v.th(class: "wide") { v => v.text("Client") }; v.th { v => v.text("Saved") } } } }
+        v.section(class: "panel") { v => if all.is_empty() { v.p(class: "sub") { v => say(mut v, "None yet. Ask an agent to save a page here.") } } else { v.div(class: "scroll") { v => v.table { v =>
+            v.thead { v => v.tr { v => { v.th { v => say(mut v, "Page") }; v.th(class: "wide") { v => say(mut v, "Client") }; v.th { v => say(mut v, "Saved") } } } }
             v.tbody { v => for i in 0..all.len() { let l = all[all.len() - 1 - i].clone(); v.tr { v =>
-                v.td { v => v.link("/pages/${l.id}") { v => v.text(plain_text(l.title)) } }
-                v.td(class: "wide") { v => v.text(l.client) }
-                v.td(class: "when") { v => v.text(ago(l.at, now)) }
+                v.td { v => v.link("/pages/${l.id}") { v => say(mut v, plain_text(l.title)) } }
+                v.td(class: "wide") { v => say(mut v, l.client) }
+                v.td(class: "when") { v => say(mut v, ago(l.at, now)) }
             } } }
         } } } }
     }
 }
 
 pub fn leaf_page(l: Leaf, now: i64) -> str {
-    frame(plain_text(l.title), "/pages") { v =>
+    frame("/pages") { v =>
         v.div(class: "title") { v => { title(mut v, plain_text(l.title), "Written by ${l.client}, ${ago(l.at, now)}"); post(mut v, "/pages/remove", "") { v => { hidden(mut v, "id", l.id); send(mut v, "Remove", "danger") } } } }
         v.el("iframe", class: "leaf") { v => { v.attr("src", "/pages/${l.id}/raw"); v.attr("sandbox", ""); v.attr("title", plain_text(l.title)) } }
     }

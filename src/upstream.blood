@@ -183,9 +183,9 @@ fn read_rest(s: Source, h: Heard) -> Said {
 
 // ---- tokens ----
 
-/// DIR/tokens/SOURCE.json. `expires`: seconds since 1970. Without `refresh` the token is used as it is, until it no longer works.
+/// DIR/tokens/SOURCE.json. `site`: the address of the source it was given for; it goes nowhere else. `far`: it is renewed at a public address only. `expires`: seconds since 1970. Without `refresh` the token is used as it is, until it no longer works.
 @derive(std.Json)
-pub struct Token { access: str, expires: i64, refresh: str, url: str, client: str, secret: str, redirect: str = "", resource: str = "", scope: str = "" }
+pub struct Token { access: str, expires: i64, refresh: str, url: str, client: str, secret: str, redirect: str = "", resource: str = "", scope: str = "", site: str = "", far: bool = false }
 
 fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
 
@@ -194,23 +194,28 @@ fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
 fn token_of(door: str, dir: str, s: Source) -> str needs { Out } {
     if !s.oauth { return "" }
     let t = std.json.decode<Token>(std.sys.Fs.read_text("$dir/tokens/${s.name}.json") catch { _ => return "" }) catch { _ => return "" }
+    if !t.site.is_empty() && t.site != s.url { return "" }
     if t.expires > now() + 60 || t.refresh.is_empty() { return t.access }
     let held = std.sys.Fs.lock_path("$dir/tokens/${s.name}.lock") catch { _ => return t.access }
     defer std.sys.Fs.Lock.release(move held)
     renewed(door, dir, s)
 }
 
+/// How long a token is said to last, in seconds: ten years at most.
+pub fn lasting(v: std.json.Value, unsaid: i64) -> i64 { let n = member(v, "expires_in").as_i64() ?? unsaid; if n < 0 { 0 } else if n > 315360000 { 315360000 } else { n } }
+
 fn renewed(door: str, dir: str, s: Source) -> str needs { Out } {
     let file = "$dir/tokens/${s.name}.json"
     let t = std.json.decode<Token>(std.sys.Fs.read_text(file) catch { _ => return "" }) catch { _ => return "" }
+    if !t.site.is_empty() && t.site != s.url { return "" }
     if t.expires > now() + 60 || t.refresh.is_empty() { return t.access }
     let form = "grant_type=refresh_token&refresh_token=${escape(t.refresh)}&client_id=${escape(t.client)}${if t.secret.is_empty() { "" } else { "&client_secret=${escape(t.secret)}" }}${if t.resource.is_empty() { "" } else { "&resource=${escape(t.resource)}" }}"
-    let h = carry(door, [Letter { method: "POST", url: t.url.clone(), heads: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"], body: form }])[0].clone()
+    let h = carry(door, [Letter { method: "${if t.far { "!" } else { "?" }}POST", url: t.url.clone(), heads: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"], body: form }])[0].clone()
     let v: std.json.Value = std.json.Value.parse(h.body) catch { _ => .Null }
     let access = words(v, "access_token")
     if h.status != 200 || access.is_empty() { return t.access }
     t.access = access.clone()
-    t.expires = now() + (member(v, "expires_in").as_i64() ?? 3600)
+    t.expires = now() + lasting(v, 3600)
     if !words(v, "refresh_token").is_empty() { t.refresh = words(v, "refresh_token") }
     save_private(file, std.json.encode(t)) ?? ()
     access

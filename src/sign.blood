@@ -2,10 +2,10 @@
 namespace magma
 
 /// A sign-in that began, by its `state`.
-pub struct Trip { source: str, verifier: str, url: str, client: str, secret: str, redirect: str, resource: str, issuer: str, scope: str, at: i64 }
+pub struct Trip { source: str, verifier: str, url: str, client: str, secret: str, redirect: str, resource: str, issuer: str, scope: str, at: i64, site: str, verb: str }
 /// What beginning gave: where to send the user, or that the source needs a client made by hand, or why it fails.
 pub enum Gate { Open { url: str, state: str, trip: Trip }, NeedsClient { why: str }, Shut { why: str } }
-struct Server2 { issuer: str, authorize: str, token: str, register: str, resource: str, scope: str, auth: Vec<str>, grants: Vec<str> }
+struct Server2 { issuer: str, authorize: str, token: str, register: str, resource: str, scope: str, auth: Vec<str>, grants: Vec<str>, verb: str = "!" }
 
 fn random_url(n: u64) -> str needs { std.sys.Random } fails { std.sys.IoError, std.os.Errno } { std.enc.base64_str(std.sys.Random.bytes(n)?, .UrlNoPad) }
 
@@ -21,10 +21,17 @@ fn cut(url: str) -> (str, str) {
 /// A sign-in goes over HTTPS only, except for a source on this very machine.
 fn safe(url: str, near: bool) -> bool { url.starts_with("https://") || near && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")) }
 
-fn look(door: str, url: str) -> std.json.Value needs { Out } {
-    let h = carry(door, [Letter { method: "GET", url: url.clone(), heads: ["Accept: application/json"], body: "" }])[0].clone()
-    if h.status != 200 { return .Null }
-    std.json.Value.parse(h.body) catch { _ => .Null }
+/// Asks these addresses at once; "" asks nothing. `verb`: what is before GET, see fetch.c.
+fn look(door: str, verb: str, urls: Vec<str>) -> Vec<std.json.Value> needs { Out } {
+    let got = carry(door, urls.filter({ u => !u.is_empty() }).map { u => Letter { method: "${verb}GET", url: u.clone(), heads: ["Accept: application/json"], body: "" } })
+    got.map { h => if h.status != 200 { .Null } else { std.json.Value.parse(h.body) catch { _ => .Null } } }
+}
+/// The resource that a source says it is: on its own origin, and the source within it. Otherwise its tokens would be for somebody else.
+fn holds(resource: str, url: str) -> bool {
+    let (ro, rp) = cut(resource)
+    let (uo, up) = cut(url)
+    let top = bare(rp, "/")
+    std.text.eq_ignore_ascii_case(ro, uo) && (up == top || up.starts_with("$top/"))
 }
 fn list(v: std.json.Value, key: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -33,32 +40,38 @@ fn list(v: std.json.Value, key: str) -> Vec<str> {
     out
 }
 
-fn find_server(door: str, dir: str, s: Source) -> Option<Server2> needs { Out } {
-    if s.rest && s.url.contains(".googleapis.com/") {
-        return .Some(Server2 { issuer: "https://accounts.google.com", authorize: "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent", token: "https://oauth2.googleapis.com/token", register: "", resource: "", scope: "", auth: [], grants: [] })
+fn ping(method: str, url: str) -> Letter { Letter { method: method.clone(), url: url.clone(), heads: ["Content-Type: application/json", "Accept: application/json, text/event-stream"], body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}" } }
+
+fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs { Out } {
+    let mute = "${s.name} does not say where to sign in. It may use a key instead."
+    if s.rest && s.url.starts_with("https://") && host_of(s.url).ends_with(".googleapis.com") {
+        return .Ok(Server2 { issuer: "https://accounts.google.com", authorize: "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent", token: "https://oauth2.googleapis.com/token", register: "", resource: "", scope: "", auth: [], grants: [] })
     }
     if s.rest {
         // Its description may say where.
         let v = member(std.json.Value.parse(std.sys.Fs.read_text("$dir/rest/${s.name}.json") catch { _ => "" }) catch { _ => .Null }, "signin")
         let authorize = words(v, "authorize")
         let token = words(v, "token")
-        if !safe(authorize, s.url.starts_with("http://127.0.0.1:")) || !safe(token, s.url.starts_with("http://127.0.0.1:")) { return .None }
-        return .Some(Server2 { issuer: "", authorize, token, register: "", resource: "", scope: words(v, "scope"), auth: [], grants: [] })
+        if !safe(authorize, s.url.starts_with("http://127.0.0.1:")) || !safe(token, s.url.starts_with("http://127.0.0.1:")) { return .Err(mute) }
+        return .Ok(Server2 { issuer: "", authorize, token, register: "", resource: "", scope: words(v, "scope"), auth: [], grants: [] })
     }
     let (origin, path) = cut(s.url)
     let near = s.url.starts_with("http://127.0.0.1:") || s.url.starts_with("http://localhost:")
-    let first = carry(door, [Letter { method: "POST", url: s.url.clone(), heads: ["Content-Type: application/json", "Accept: application/json, text/event-stream"], body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}" }])[0].clone()
+    let first = carry(door, [ping("!POST", s.url)])[0].clone()
+    // A source of the user's own network may send to it. A public one may not.
+    let verb = if first.status == 0 && first.body == "a private address" { "?" } else { "!" }
+    if verb == "?" { first = carry(door, [ping("?POST", s.url)])[0].clone() }
     let about: std.json.Value = .Null
-    for u in [if first.status == 401 { first.session.clone() } else { "" }, "$origin/.well-known/oauth-protected-resource$path", "$origin/.well-known/oauth-protected-resource"][..].to_vec() {
-        if about.is_null() && safe(u, near) { let v = look(door, u); if !list(v, "authorization_servers").is_empty() { about = v } }
-    }
+    let places: Vec<str> = [if first.status == 401 && first.session.starts_with("$origin/") { first.session.clone() } else { "" }, "$origin/.well-known/oauth-protected-resource$path", "$origin/.well-known/oauth-protected-resource"]
+    for v in look(door, verb, places) { if about.is_null() && !list(v, "authorization_servers").is_empty() { about = v.clone() } }
+    let resource = words(about, "resource")
+    if !resource.is_empty() && !holds(resource, s.url) { return .Err("${s.name} says that its tokens are for $resource, which is not its address: nothing was sent.") }
     let servers = list(about, "authorization_servers")
     let issuer = if servers.is_empty() { origin.clone() } else { servers[0].clone() }
-    if !safe(issuer, near) { return .None }
+    if !safe(issuer, near) { return .Err(mute) }
     let (io, ip) = cut(issuer)
     if ip == "/" { ip = "" }
-    for u in ["$io/.well-known/oauth-authorization-server$ip", "$io/.well-known/openid-configuration$ip", "$io$ip/.well-known/openid-configuration"][..].to_vec() {
-        let v = look(door, u)
+    for v in look(door, verb, ["$io/.well-known/oauth-authorization-server$ip", "$io/.well-known/openid-configuration$ip", "$io$ip/.well-known/openid-configuration"]) {
         let said = words(v, "issuer")
         if said.is_empty() || said != issuer && "$said/" != issuer && said != "$issuer/" { continue }
         let authorize = words(v, "authorization_endpoint")
@@ -67,15 +80,14 @@ fn find_server(door: str, dir: str, s: Source) -> Option<Server2> needs { Out } 
         if !safe(authorize, near) || !safe(token, near) || !register.is_empty() && !safe(register, near) { continue }
         let scopes = list(about, "scopes_supported")
         if !scopes.is_empty() && list(v, "scopes_supported").contains("offline_access") && !scopes.contains("offline_access") { scopes.push("offline_access") }
-        let resource = words(about, "resource")
-        return .Some(Server2 { issuer: said, authorize, token, register, resource: if resource.is_empty() { s.url.clone() } else { resource }, scope: std.text.join(scopes, " "), auth: list(v, "token_endpoint_auth_methods_supported"), grants: list(v, "grant_types_supported") })
+        return .Ok(Server2 { issuer: said, authorize, token, register, resource: if resource.is_empty() { s.url.clone() } else { resource }, scope: std.text.join(scopes, " "), auth: list(v, "token_endpoint_auth_methods_supported"), grants: list(v, "grant_types_supported"), verb })
     }
-    .None
+    .Err(mute)
 }
 
 /// `home`: the address of the web page, with its last /. `client`, `secret`, `scope`: given by the user, or empty.
 pub fn begin_sign(door: str, dir: str, s: Source, home: str, client: str, secret: str, scope: str, now: i64) -> Gate needs { Out, std.sys.Random } {
-    let .Some(w) = find_server(door, dir, s) else { return .Shut { why: "${s.name} does not say where to sign in. It may use a key instead." } }
+    let w = match find_server(door, dir, s) { .Ok(x) => x, .Err(why) => return .Shut { why: why.clone() } }
     let redirect = "${home}api/oauth/callback"
     let id = client.clone()
     let pass = secret.clone()
@@ -89,7 +101,7 @@ pub fn begin_sign(door: str, dir: str, s: Source, home: str, client: str, secret
         if w.register.is_empty() { return .NeedsClient { why: "${s.name} does not let programs register by themselves. Create an OAuth client at its provider, with the return address below, then give it here." } }
         let grants = if w.grants.contains("refresh_token") || w.grants.is_empty() { "[\"authorization_code\",\"refresh_token\"]" } else { "[\"authorization_code\"]" }
         let way = if w.auth.is_empty() || w.auth.contains("none") { "none" } else { "client_secret_post" }
-        let h = carry(door, [Letter { method: "POST", url: w.register.clone(), heads: ["Content-Type: application/json", "Accept: application/json"], body: "{\"client_name\":\"Magma\",\"redirect_uris\":[${quote(redirect)}],\"grant_types\":$grants,\"response_types\":[\"code\"],\"token_endpoint_auth_method\":\"$way\"${if want.is_empty() { "" } else { ",\"scope\":${quote(want)}" }}}" }])[0].clone()
+        let h = carry(door, [Letter { method: "${w.verb}POST", url: w.register.clone(), heads: ["Content-Type: application/json", "Accept: application/json"], body: "{\"client_name\":\"Magma\",\"redirect_uris\":[${quote(redirect)}],\"grant_types\":$grants,\"response_types\":[\"code\"],\"token_endpoint_auth_method\":\"$way\"${if want.is_empty() { "" } else { ",\"scope\":${quote(want)}" }}}" }])[0].clone()
         let v: std.json.Value = std.json.Value.parse(h.body) catch { _ => .Null }
         id = words(v, "client_id")
         pass = words(v, "client_secret")
@@ -100,14 +112,14 @@ pub fn begin_sign(door: str, dir: str, s: Source, home: str, client: str, secret
         let state = random_url(24)?
         let challenge = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier))[..], .UrlNoPad)
         let url = "${w.authorize}${if w.authorize.contains("?") { "&" } else { "?" }}response_type=code&client_id=${escape(id)}&redirect_uri=${escape(redirect)}&state=$state&code_challenge=$challenge&code_challenge_method=S256${if want.is_empty() { "" } else { "&scope=${escape(want)}" }}${if w.resource.is_empty() { "" } else { "&resource=${escape(w.resource)}" }}"
-        .Open { url, state, trip: Trip { source: s.name.clone(), verifier, url: w.token.clone(), client: id, secret: pass, redirect, resource: w.resource.clone(), issuer: w.issuer.clone(), scope: want, at: now } }
+        .Open { url, state, trip: Trip { source: s.name.clone(), verifier, url: w.token.clone(), client: id, secret: pass, redirect, resource: w.resource.clone(), issuer: w.issuer.clone(), scope: want, at: now, site: s.url.clone(), verb: w.verb.clone() } }
     } catch { _ => .Shut { why: "no random number could be had" } }
 }
 
 /// Changes the code for a token and keeps it. What went wrong, "" when nothing did.
 pub fn end_sign(h: Hall, t: Trip, code: str) -> str needs { Out } {
     let form = "grant_type=authorization_code&code=${escape(code)}&redirect_uri=${escape(t.redirect)}&client_id=${escape(t.client)}&code_verifier=${escape(t.verifier)}${if t.secret.is_empty() { "" } else { "&client_secret=${escape(t.secret)}" }}${if t.resource.is_empty() { "" } else { "&resource=${escape(t.resource)}" }}"
-    let r = carry(h.door, [Letter { method: "POST", url: t.url.clone(), heads: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"], body: form }])[0].clone()
+    let r = carry(h.door, [Letter { method: "${t.verb}POST", url: t.url.clone(), heads: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"], body: form }])[0].clone()
     let v: std.json.Value = std.json.Value.parse(r.body) catch { _ => .Null }
     let access = words(v, "access_token")
     if r.status != 200 || access.is_empty() {
@@ -115,8 +127,8 @@ pub fn end_sign(h: Hall, t: Trip, code: str) -> str needs { Out } {
         return "${t.source} gave no token (HTTP ${r.status})${if why.is_empty() { "" } else { ": $why" }}"
     }
     let refresh = words(v, "refresh_token")
-    let lasts = member(v, "expires_in").as_i64() ?? (if refresh.is_empty() { 0 } else { 3600 })
-    let token = Token { access, expires: if lasts == 0 { 0 } else { today() + lasts }, refresh, url: t.url.clone(), client: t.client.clone(), secret: t.secret.clone(), redirect: t.redirect.clone(), resource: t.resource.clone(), scope: t.scope.clone() }
+    let lasts = lasting(v, if refresh.is_empty() { 0 } else { 3600 })
+    let token = Token { access, expires: if lasts == 0 { 0 } else { today() + lasts }, refresh, url: t.url.clone(), client: t.client.clone(), secret: t.secret.clone(), redirect: t.redirect.clone(), resource: t.resource.clone(), scope: t.scope.clone(), site: t.site.clone(), far: t.verb == "!" }
     let text = std.json.encode(token)
     let good = h.tokens.with { mut _n => try { std.sys.Fs.make_dir_all("${h.dir}/tokens")?; let held = std.sys.Fs.lock_path("${h.dir}/tokens/${t.source}.lock")?; defer std.sys.Fs.Lock.release(move held); save_private("${h.dir}/tokens/${t.source}.json", text)?; true } catch { _ => false } }
     if good { "" } else { "the token could not be written" }

@@ -9,8 +9,10 @@ pub struct Pass { hash: str, until: i64 }
 /// DIR/admin.json. `hash`: PBKDF2-SHA-256 of the password, "" until one is chosen.
 @derive(std.Json)
 pub struct Lockbox { salt: str = "", hash: str = "", passes: Vec<Pass> = [] }
-/// `code`: what the first visitor must show, from DIR/setup-code. `trips`: the sign-ins that wait for the user to come back.
-pub struct Admin { box: Lockbox, code: str = "", tries: u64 = 0, shut: i64 = 0, trips: Map<str, Trip> }
+/// Wrong passwords in a row, each less than a minute after the last.
+pub struct Miss { n: u64, at: i64 }
+/// `code`: what the first visitor must show, from DIR/setup-code. `misses`: by client, and "" for all. `trips`: the sign-ins that wait for the user to come back.
+pub struct Admin { box: Lockbox, code: str = "", misses: Map<str, Miss>, trips: Map<str, Trip> }
 
 fn sha(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s))[..].to_vec()) }
 fn same(a: str, b: str) -> bool { std.crypto.ct_eq(std.bytes.of_str(a), std.bytes.of_str(b)) }
@@ -19,7 +21,7 @@ fn stretch(password: str, salt: str) -> str { std.enc.hex_str(std.crypto.pbkdf2_
 pub fn open_admin(dir: str) -> Admin needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad } {
     let file = "$dir/admin.json"
     let box = if std.sys.Fs.exists(file)? { std.json.decode<Lockbox>(std.sys.Fs.read_text(file)?)? } else { Lockbox {} }
-    let a = Admin { box, trips: Map.new() }
+    let a = Admin { box, misses: Map.new(), trips: Map.new() }
     if a.box.hash.is_empty() {
         let kept = "$dir/setup-code"
         if !std.sys.Fs.exists(kept)? { save_private(kept, "${std.enc.hex_str(std.sys.Random.bytes(8)?)}\n")? }
@@ -55,23 +57,35 @@ fn admit(h: Hall, mut a: Admin, b: Book) -> Reply needs { std.sys.Fs, std.sys.Cl
     let key = std.enc.hex_str(std.sys.Random.bytes(32) catch { _ => return bad("no random number could be had") })
     a.box.passes.retain({ p => p.until > now })
     a.box.passes.push(Pass { hash: sha(key), until: now + STAY })
-    a.tries = 0
     save_private("${h.dir}/admin.json", std.json.encode(a.box)) catch { _ => return bad("admin.json could not be written") }
     Reply { status: "303 See Other", heads: "Location: /\r\nSet-Cookie: magma=$key; Path=/; HttpOnly; SameSite=Lax; Max-Age=$STAY${if page_of(b).starts_with("https") { "; Secure" } else { "" }}\r\n" }
 }
 
-fn enter(h: Hall, b: Book, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+/// The client that a proxy in front of Magma names. Without one anybody can write what they want there, so all together have a limit too.
+fn caller(head: str) -> str { let all = header(head, "x-forwarded-for").split(","); let last = all[all.len() - 1].trim(); if last.is_empty() { "direct" } else { first(last, 64) } }
+fn barred(a: Admin, who: str, now: i64) -> bool {
+    [who.clone(), ""][..].to_vec().any({ k => if a.misses.lookup(k) is .Some(m) { now - m.at < 60 && m.n >= (if k.is_empty() { 60 } else { 5 }) } else { false } })
+}
+fn missed(mut a: Admin, who: str, now: i64) {
+    if a.misses.len() > 1000 { for k in a.misses.keys() { if a.misses.lookup(k) is .Some(m) { if now - m.at >= 60 { let _ = a.misses.remove(k) } } } }
+    for k in [who.clone(), ""][..].to_vec() {
+        let n: u64 = if a.misses.lookup(k) is .Some(m) { if now - m.at < 60 { m.n } else { 0 } } else { 0 }
+        if k.is_empty() || a.misses.len() <= 1000 { a.misses.insert(k.clone(), Miss { n: n + 1, at: now }) }
+    }
+}
+
+fn enter(h: Hall, b: Book, head: str, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let given = f.get("password") ?? ""
     let now = today()
+    let who = caller(head)
     // The stretching takes a while: done before the lock, which the other pages need.
-    let (salt, wait) = h.desk.with { mut a => (a.box.salt.clone(), a.shut > now) }
+    let (salt, wait) = h.desk.with { mut a => (a.box.salt.clone(), barred(a, who, now)) }
     if wait { return Reply { status: "429 Too Many Requests", body: login_page(false, "Too many wrong tries. Wait a minute.") } }
     if !salt.is_empty() {
         let mine = stretch(given, salt)
         return h.desk.with { mut a =>
-            if !a.box.hash.is_empty() && same(a.box.hash, mine) { admit(h, mut a, b) } else {
-                a.tries += 1
-                if a.tries >= 5 { a.tries = 0; a.shut = now + 60 }
+            if !a.box.hash.is_empty() && same(a.box.hash, mine) { let _ = a.misses.remove(who); admit(h, mut a, b) } else {
+                missed(mut a, who, now)
                 Reply { status: "403 Forbidden", body: login_page(false, "Wrong password.") }
             }
         }
@@ -82,13 +96,13 @@ fn enter(h: Hall, b: Book, f: web.Form) -> Reply needs { std.sys.Fs, std.sys.Clo
     let code = (f.get("code") ?? "").trim()
     h.desk.with { mut a =>
         if a.code.is_empty() || !same(a.code, code) {
-            a.tries += 1
-            if a.tries >= 5 { a.tries = 0; a.shut = now + 60 }
+            missed(mut a, who, now)
             Reply { status: "403 Forbidden", body: login_page(a.box.hash.is_empty(), "Wrong setup code.") }
         } else {
             a.box.salt = fresh.clone()
             a.box.hash = mine.clone()
             a.code = ""
+            let _ = a.misses.remove(who)
             std.sys.Fs.remove("${h.dir}/setup-code") ?? ()
             admit(h, mut a, b)
         }
@@ -167,7 +181,7 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
     if post && !ours(r) { return Reply { status: "403 Forbidden", body: sorry("This form was not sent from this page.") } }
     let (inside, new) = h.desk.with { mut a => (signed_in(a, r.head, now), a.box.hash.is_empty()) }
     let f = if post { web.Form.from_urlencoded(r.body) } else { web.Form.from_urlencoded(r.query) }
-    if r.path == "/login" && post { return enter(h, b, f) }
+    if r.path == "/login" && post { return enter(h, b, r.head, f) }
     if !inside { return Reply { status: if r.path == "/login" || r.path == "/" { "200 OK" } else { "401 Unauthorized" }, body: login_page(new, "") } }
     if post { return act(h, b, r.path, f, mut again) }
     let name = r.path[std.num.min(r.path.len(), 9)..].clone()
@@ -202,7 +216,8 @@ fn come_back(h: Hall, b: Book, f: web.Form, mut again: bool) -> Reply needs { Ou
     let .Some(s) = source_of(b, trip.source) else { return bad("This source is gone.") }
     let said = f.get("error") ?? ""
     let from = f.get("iss") ?? ""
-    let why = if now - trip.at > 900 { "The sign-in took more than 15 minutes: start it again." }
+    let why = if trip.site != s.url { "The address of this source has changed: start the sign-in again." }
+        else if now - trip.at > 900 { "The sign-in took more than 15 minutes: start it again." }
         else if !said.is_empty() { "The sign-in was refused: ${f.get("error_description") ?? said}" }
         else if !from.is_empty() && !trip.issuer.is_empty() && from != trip.issuer { "The answer comes from another sign-in server: nothing was kept." }
         else { end_sign(h, trip, f.get("code") ?? "") }
@@ -276,6 +291,7 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
                 ""
             })
             if !why.is_empty() { return bad(why) }
+            h.desk.with { mut a => for k in a.trips.keys() { if a.trips.lookup(k) is .Some(t) { if t.source == name { let _ = a.trips.remove(k) } } } }
             again = true
             go("/sources")
         },

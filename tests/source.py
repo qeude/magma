@@ -32,6 +32,7 @@ class H(BaseHTTPRequestHandler):
         # A source that asks to sign in, and its sign-in server.
         me = f"http://127.0.0.1:{sys.argv[1]}"; p = urllib.parse.urlsplit(self.path)
         if p.path == "/about": return self.say(200, json.dumps({"resource": me + "/locked", "authorization_servers": [me + "/in"], "scopes_supported": ["read"]}).encode())
+        if p.path == "/odd": return self.say(200, json.dumps({"resource": "https://bank.example/mcp", "authorization_servers": [me + "/in"]}).encode())
         if p.path == "/.well-known/oauth-authorization-server/in": return self.say(200, json.dumps({"issuer": me + "/in", "authorization_endpoint": me + "/authorize", "token_endpoint": me + "/in/token", "registration_endpoint": me + "/register", "scopes_supported": ["read", "offline_access"]}).encode())
         if p.path == "/api/openapi.yaml": return self.say(200, API.encode(), "application/yaml")
         if p.path == "/authorize":
@@ -49,8 +50,9 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/in/token":
             f = dict(urllib.parse.parse_qsl(raw.decode())); q = asked.pop(f.get("code"), {})
             good = f["client_id"] == q.get("client_id") == "c1" and f["redirect_uri"] == q["redirect_uri"] and f["resource"] == q["resource"] and q["scope"] == "read offline_access" and base64.urlsafe_b64encode(hashlib.sha256(f["code_verifier"].encode()).digest()).rstrip(b"=").decode() == q["code_challenge"]
-            return self.say(200, json.dumps({"access_token": "inside", "refresh_token": "r", "expires_in": 3600}).encode()) if good else self.say(400, b'{"error":"invalid_grant","error_description":"no good"}')
+            return self.say(200, json.dumps({"access_token": "inside", "refresh_token": "r", "expires_in": 2**63 - 1}).encode()) if good else self.say(400, b'{"error":"invalid_grant","error_description":"no good"}')
         if self.path == "/locked" and self.headers.get("Authorization") != "Bearer inside": return self.say(401, WWW_Authenticate=f'Bearer resource_metadata="http://127.0.0.1:{sys.argv[1]}/about"')
+        if self.path == "/other": return self.say(401, WWW_Authenticate=f'Bearer resource_metadata="http://127.0.0.1:{sys.argv[1]}/odd"')
         if self.path.startswith("/rest"): return self.rest(raw.decode())
         m = json.loads(raw); w = m["method"]; s = self.headers.get("Mcp-Session-Id")
         if w == "initialize":

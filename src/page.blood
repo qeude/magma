@@ -1,18 +1,16 @@
 /// The web page, written on the server: no script, nothing from elsewhere.
 namespace magma
 
-fn frame(title: str, here: str, body: (mut web.View<()>) -> ()) -> str {
-    // Outside, the name alone: dashboards that list web pages show it.
-    let full = if here.is_empty() { "Magma" } else { "$title · Magma" }
-    let head = web.Head { title: full, icon: "/icon.svg", color_scheme: "dark", theme_color: "#171719", styles: ["/style.css"], noindex: true }
+fn frame(here: str, body: (mut web.View<()>) -> ()) -> str {
+    let head = web.Head { title: "Magma", icon: "/icon.svg", color_scheme: "dark", theme_color: "#171719", styles: ["/style.css"], noindex: true }
     web.page(head) { v =>
         if !here.is_empty() {
             v.el("header", class: "bar") { v =>
-                v.link("/", class: "brand") { v => { v.el("img") { v => { v.attr("src", "/icon.svg"); v.attr("alt", "") } }; v.text("Magma") } }
+                v.link("/", class: "brand") { v => { v.el("img") { v => { v.attr("src", "/icon.svg"); v.attr("alt", "") } }; say(mut v, "Magma") } }
                 v.nav(label: "Sections") { v =>
                     for l in [("/", "Approvals"), ("/sources", "Sources"), ("/clients", "Clients"), ("/pages", "Pages"), ("/journal", "Journal")][..].to_vec() {
                         let (to, name) = l
-                        v.link(to) { v => { if to == here { v.attr("aria-current", "page") }; v.text(name) } }
+                        v.link(to) { v => { if to == here { v.attr("aria-current", "page") }; say(mut v, name) } }
                     }
                 }
                 post(mut v, "/logout", "") { v => send(mut v, "Sign out", "plain") }
@@ -23,17 +21,17 @@ fn frame(title: str, here: str, body: (mut web.View<()>) -> ()) -> str {
 }
 
 fn post(mut v: web.View<()>, to: str, class: str, body: (mut web.View<()>) -> ()) { v.el("form", class: class) { v => { v.attr("method", "post"); v.attr("action", to); body(mut v) } } }
-fn send(mut v: web.View<()>, text: str, kind: str) { let class = "btn $kind"; v.el("button", class: class) { v => { v.attr("type", "submit"); v.text(text) } } }
+fn send(mut v: web.View<()>, text: str, kind: str) { let class = "btn $kind"; v.el("button", class: class) { v => { v.attr("type", "submit"); say(mut v, text) } } }
 fn hidden(mut v: web.View<()>, name: str, value: str) { v.el("input") { v => { v.attr("type", "hidden"); v.attr("name", name); v.attr("value", value) } } }
 fn field(mut v: web.View<()>, label: str, name: str, kind: str, hint: str, more: Vec<(str, str)>) {
     v.label(class: "field") { v =>
-        v.span { v => v.text(label) }
+        v.span { v => say(mut v, label) }
         v.el("input") { v => { v.attr("name", name); v.attr("type", kind); for m in more { let (k, x) = m; v.attr(k, x) } } }
-        if !hint.is_empty() { v.span(class: "hint") { v => v.text(hint) } }
+        if !hint.is_empty() { v.span(class: "hint") { v => say(mut v, hint) } }
     }
 }
-fn title(mut v: web.View<()>, text: str, sub: str) { v.div { v => { v.h1 { v => v.text(text) }; if !sub.is_empty() { v.p(class: "sub") { v => v.text(sub) } } } } }
-fn note(mut v: web.View<()>, why: str) { if !why.is_empty() { v.p(class: "note bad", role: "alert") { v => v.text(why) } } }
+fn title(mut v: web.View<()>, text: str, sub: str) { v.div { v => { v.h1 { v => say(mut v, text) }; if !sub.is_empty() { v.p(class: "sub") { v => say(mut v, sub) } } } } }
+fn note(mut v: web.View<()>, why: str) { if !why.is_empty() { v.p(class: "note bad", role: "alert") { v => say(mut v, why) } } }
 
 fn some(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
 /// How long ago, or in how long.
@@ -44,11 +42,36 @@ fn ago(at: i64, now: i64) -> str {
     if at > now { "in $t" } else { "$t ago" }
 }
 
-/// Text as it is, with the marks that could turn it around or hide it made visible.
-fn plain_text(s: str) -> str {
-    let out = s.clone()
-    for m in [("\u{202a}", "U+202A"), ("\u{202b}", "U+202B"), ("\u{202c}", "U+202C"), ("\u{202d}", "U+202D"), ("\u{202e}", "U+202E"), ("\u{2066}", "U+2066"), ("\u{2067}", "U+2067"), ("\u{2068}", "U+2068"), ("\u{2069}", "U+2069"), ("\u{200b}", "U+200B"), ("\u{200e}", "U+200E"), ("\u{200f}", "U+200F")][..].to_vec() { let (c, name) = m; if out.contains(c) { out = out.replace(c, "⟨$name⟩") } }
+/// A character that shows nothing, or changes how the others are shown.
+fn hides(c: u32) -> bool {
+    c < 32 && c != 9 && c != 10 || c >= 127 && c < 160 || c == 0xAD || c == 0x34F || c == 0x61C || c == 0x115F || c == 0x1160 || c == 0x17B4 || c == 0x17B5
+        || c >= 0x180B && c <= 0x180F || c >= 0x200B && c <= 0x200F || c >= 0x2028 && c <= 0x202E || c >= 0x2060 && c <= 0x206F || c == 0x2800 || c == 0x3164
+        || c >= 0xFE00 && c <= 0xFE0F || c == 0xFEFF || c == 0xFFA0 || c >= 0xFFF0 && c <= 0xFFFB || c >= 0x1BCA0 && c <= 0x1BCA3 || c >= 0x1D173 && c <= 0x1D17A || c >= 0xE0000 && c <= 0xE0FFF
+}
+
+/// Text as it is, with the characters that could turn it around or hide a part of it written out.
+fn plain_text(given: str) -> str {
+    // The line ends of mails.
+    let s = given.replace("\r\n", "\n")
+    let out = ""
+    for c in s.chars() {
+        if hides(c) { let hex = std.text.ascii_upper_str(std.enc.hex_str([(c >> 16).to_u8(), (c >> 8 & 255).to_u8(), (c & 255).to_u8()])); out.push("⟨U+${if hex.starts_with("00") { hex[2..] } else { hex[..] }}⟩") } else { std.text.push_scalar(mut out, c) }
+    }
     out
+}
+/// Everything the page shows goes through here.
+fn say(mut v: web.View<()>, s: str) { v.text(plain_text(s)) }
+
+/// A text without this sign at its end.
+fn bare(s: str, sign: str) -> str { let n = s.len(); while n > 0 && s[..n].ends_with(sign) { n -= 1 }; s[..n].clone() }
+
+/// The text that a value in base64 stands for; "" unless writing it again gives the same value.
+fn decoded(value: str) -> str {
+    let flat = bare(value, "=")
+    let url = !value.contains("+") && !value.contains("/")
+    let bytes = try { if url { std.enc.base64_decode_vec_with(std.bytes.of_str(flat), .UrlNoPad, .Lenient)? } else { std.enc.base64_decode_vec_with(std.bytes.of_str(value), .Standard, .Lenient)? } } catch { _ => return "" }
+    if (if url { std.enc.base64_str(bytes, .UrlNoPad) != flat } else { std.enc.base64_str(bytes, .Standard) != value }) { return "" }
+    std.bytes.to_str(bytes) catch { _ => "" }
 }
 
 /// The arguments of a call, one line for each value, so that nothing of them is out of sight.
@@ -63,12 +86,11 @@ fn facts(label: str, v: std.json.Value, mut out: Vec<(str, str)>) {
             for i in 0..items.len() { facts("$label[$i]", items[i].clone(), mut out) }
         },
         .Str { value } => {
-            // A mail is given in base64: what it says is shown first.
+            // A mail is given in base64: what it says is shown first, when it can be read in one way only.
             defer out.push((label.clone(), value.clone()))
             if label == "raw" || label.ends_with(".raw") {
-                let bytes = std.enc.base64_decode_vec_with(std.bytes.of_str(value), .Url, .Lenient) catch { _ => return }
-                let text = std.bytes.to_str(bytes) catch { _ => return }
-                out.push(("$label, as text", text))
+                let text = decoded(value)
+                if !text.is_empty() { out.push(("$label, as text", text)) }
             }
         },
         _ => out.push((label.clone(), v.encode())),
@@ -91,7 +113,7 @@ pub fn waiting_of(s: Shelf) -> Vec<Wait> {
 
 pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
     let n = all.len()
-    frame(if n == 0 { "Approvals" } else { "($n) Approvals" }, "/") { v =>
+    frame("/") { v =>
         v.div(class: "title") { v =>
             title(mut v, if n == 0 { "Nothing waits for you" } else { "${some(n, "call waits", "calls wait")} for you" }, "A call is made exactly as shown, once, when you approve it. It is dropped after an hour.")
             if n > 1 { post(mut v, "/answer", "") { v => { for w in all { hidden(mut v, "id", w.id) }; hidden(mut v, "say", "no"); send(mut v, "Decline all $n", "") } } }
@@ -99,11 +121,11 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
         for w in all {
             let about = about_of(b, w.held.path)
             v.section(class: "panel call") { v =>
-                v.el("header") { v => { v.h2(class: "mono") { v => v.text(w.held.path) }; v.p { v => v.text("from ${w.held.client}, expires ${ago(w.held.since + 3600, now)}") }; if !about.is_empty() { v.p(class: "what") { v => v.text(about) } } } }
+                v.el("header") { v => { v.h2(class: "mono") { v => say(mut v, w.held.path) }; v.p { v => say(mut v, "from ${w.held.client}, expires ${ago(w.held.since + 3600, now)}") }; if !about.is_empty() { v.p(class: "what") { v => say(mut v, about) } } } }
                 let lines: Vec<(str, str)> = []
                 facts("", std.json.Value.parse(w.held.args) catch { _ => .Null }, mut lines)
-                v.dl(class: "facts") { v => for i in 0..lines.len() { let (k, x) = lines[i]; v.div { v => { v.dt { v => v.text(if k.is_empty() { "arguments" } else { plain_text(k) }) }; v.dd { v =>
-                    if i > 0 && { let (up, _) = lines[i - 1]; up == "$k, as text" } { v.details { v => { v.summary { v => v.text("As it is sent, in base64 (${x.len()} characters)") }; v.pre { v => v.text(plain_text(x)) } } } } else { v.pre { v => v.text(plain_text(x)) } }
+                v.dl(class: "facts") { v => for i in 0..lines.len() { let (k, x) = lines[i]; v.div { v => { v.dt { v => say(mut v, if k.is_empty() { "arguments" } else { plain_text(k) }) }; v.dd { v =>
+                    if i > 0 && { let (up, _) = lines[i - 1]; up == "$k, as text" } { v.details { v => { v.summary { v => say(mut v, "As it is sent, in base64 (${x.len()} characters)") }; v.pre { v => say(mut v, plain_text(x)) } } } } else { v.pre { v => say(mut v, plain_text(x)) } }
                 } } } } }
                 v.div(class: "acts") { v =>
                     post(mut v, "/answer", "") { v => { hidden(mut v, "id", w.id); hidden(mut v, "say", "yes"); send(mut v, "Approve", "first") } }
@@ -114,9 +136,9 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
         // Below the last one: all of them have been seen on the way.
         if n > 1 { post(mut v, "/answer", "all") { v => { for w in all { hidden(mut v, "id", w.id) }; hidden(mut v, "say", "yes"); send(mut v, "Approve all $n", "") } } }
         let words = past.filter { x => x.how == "approved" || x.how == "declined" }
-        if !words.is_empty() { v.section(class: "panel") { v => { v.h2 { v => v.text("Your last answers") }; table_of(mut v, words.slice(0, std.num.min(words.len(), 10)), now) } } }
+        if !words.is_empty() { v.section(class: "panel") { v => { v.h2 { v => say(mut v, "Your last answers") }; table_of(mut v, words.slice(0, std.num.min(words.len(), 10)), now) } } }
         let out = b.states.filter { s => !s.ok || s.ends > 0 && s.ends - now < 259200 }
-        if !out.is_empty() { v.p(class: "note") { v => { v.link("/sources") { v => v.text(some(out.len(), "source needs", "sources need")) }; v.text(" your attention: ${std.text.join(out.map({ s => s.name.clone() }), ", ")}.") } } }
+        if !out.is_empty() { v.p(class: "note") { v => { v.link("/sources") { v => say(mut v, some(out.len(), "source needs", "sources need")) }; say(mut v, " your attention: ${std.text.join(out.map({ s => s.name.clone() }), ", ")}.") } } }
     }
 }
 
@@ -124,19 +146,19 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
 fn by_parts(mut v: web.View<()>, path: str) {
     let from: u64 = 0
     let all = std.bytes.of_str(path)
-    for i in 0..all.len() { if all[i] == '.' || all[i] == '_' || all[i] == '/' { v.text(path[from..i + 1]); v.el("wbr") { _v => () }; from = i + 1 } }
-    v.text(path[from..])
+    for i in 0..all.len() { if all[i] == '.' || all[i] == '_' || all[i] == '/' { say(mut v, path[from..i + 1]); v.el("wbr") { _v => () }; from = i + 1 } }
+    say(mut v, path[from..])
 }
 
 fn table_of(mut v: web.View<()>, all: Vec<Note>, now: i64) {
     v.div(class: "scroll") { v => v.table { v =>
-        v.thead { v => v.tr { v => for t in ["Tool", "Client", "Result", "Took", "When"][..].to_vec() { v.th(class: if t == "Took" { "n wide" } else if t == "Client" { "wide" } else { "" }) { v => v.text(t) } } } }
+        v.thead { v => v.tr { v => for t in ["Tool", "Client", "Result", "Took", "When"][..].to_vec() { v.th(class: if t == "Took" { "n wide" } else if t == "Client" { "wide" } else { "" }) { v => say(mut v, t) } } } }
         v.tbody { v => for x in all { v.tr { v =>
-            v.td(class: "path") { v => { v.code { v => by_parts(mut v, x.what) }; if !x.why.is_empty() { v.span(class: "why") { v => v.text(x.why) } } } }
-            v.td(class: "wide") { v => v.text(x.client) }
-            v.td(class: if x.how == "failed" || x.how == "forbidden" { "bad" } else { "" }) { v => v.text(x.how) }
-            v.td(class: "n wide") { v => v.text(if x.ms == 0 { "" } else { "${x.ms} ms" }) }
-            v.td(class: "when") { v => v.text(ago(x.at, now)) }
+            v.td(class: "path") { v => { v.code { v => by_parts(mut v, x.what) }; if !x.why.is_empty() { v.span(class: "why") { v => say(mut v, x.why) } } } }
+            v.td(class: "wide") { v => say(mut v, x.client) }
+            v.td(class: if x.how == "failed" || x.how == "forbidden" { "bad" } else { "" }) { v => say(mut v, x.how) }
+            v.td(class: "n wide") { v => say(mut v, if x.ms == 0 { "" } else { "${x.ms} ms" }) }
+            v.td(class: "when") { v => say(mut v, ago(x.at, now)) }
         } } }
     } }
 }
@@ -160,9 +182,9 @@ pub fn last_notes(dir: str, n: u64) -> Vec<Note> needs { std.sys.Fs } {
 }
 
 pub fn journal_page(all: Vec<Note>, now: i64) -> str {
-    frame("Journal", "/journal") { v =>
+    frame("/journal") { v =>
         title(mut v, "Journal", "The last ${some(all.len(), "line", "lines")}. Arguments and answers are never written down.")
-        v.section(class: "panel") { v => if all.is_empty() { v.p(class: "sub") { v => v.text("No call yet.") } } else { table_of(mut v, all, now) } }
+        v.section(class: "panel") { v => if all.is_empty() { v.p(class: "sub") { v => say(mut v, "No call yet.") } } else { table_of(mut v, all, now) } }
     }
 }
 
@@ -170,34 +192,34 @@ pub fn journal_page(all: Vec<Note>, now: i64) -> str {
 
 fn state_of(b: Book, name: str) -> State { for s in b.states { if s.name == name { return s.clone() } }; State { name: name.clone(), ok: false } }
 fn mood(mut v: web.View<()>, s: State, now: i64) {
-    if !s.ok { v.span(class: "bad") { v => v.text(if s.asked == 0 { "Being asked" } else if s.trouble.ends_with("HTTP 401") { "Not signed in" } else if s.trouble.contains("HTTP 4") { "Refused" } else { "No answer" }) } }
-    else if s.ends > 0 && s.ends < now { v.span(class: "bad") { v => v.text("Sign-in ended") } }
-    else if s.ends > 0 && s.ends - now < 1209600 { v.span(class: "warn") { v => v.text("Sign-in ends ${ago(s.ends, now)}") } }
-    else { v.span { v => v.text("Works") } }
+    if !s.ok { v.span(class: "bad") { v => say(mut v, if s.asked == 0 { "Being asked" } else if s.trouble.ends_with("HTTP 401") { "Not signed in" } else if s.trouble.contains("HTTP 4") { "Refused" } else { "No answer" }) } }
+    else if s.ends > 0 && s.ends < now { v.span(class: "bad") { v => say(mut v, "Sign-in ended") } }
+    else if s.ends > 0 && s.ends - now < 1209600 { v.span(class: "warn") { v => say(mut v, "Sign-in ends ${ago(s.ends, now)}") } }
+    else { v.span { v => say(mut v, "Works") } }
 }
 
 pub fn sources_page(b: Book, now: i64, why: str) -> str {
-    frame("Sources", "/sources") { v =>
+    frame("/sources") { v =>
         v.div(class: "title") { v => { title(mut v, "Sources", "${some(b.catalog.tools.len(), "tool", "tools")} from ${some(b.states.len(), "source", "sources")}"); post(mut v, "/sources/refresh", "") { v => send(mut v, "Check them all", "") } } }
         note(mut v, why)
         if !b.states.is_empty() { v.section(class: "panel") { v => v.div(class: "scroll") { v => v.table { v =>
-            v.thead { v => v.tr { v => { v.th { v => v.text("Source") }; v.th { v => v.text("State") }; v.th(class: "n") { v => v.text("Tools") }; v.th(class: "wide") { v => v.text("Last answer") } } } }
+            v.thead { v => v.tr { v => { v.th { v => say(mut v, "Source") }; v.th { v => say(mut v, "State") }; v.th(class: "n") { v => say(mut v, "Tools") }; v.th(class: "wide") { v => say(mut v, "Last answer") } } } }
             v.tbody { v => for s in b.states { v.tr { v =>
-                v.td { v => { v.link("/sources/${s.name}") { v => v.text(s.name) }; if !s.ok && s.asked != 0 { v.span(class: "why") { v => v.text(s.trouble) } } } }
+                v.td { v => { v.link("/sources/${s.name}") { v => say(mut v, s.name) }; if !s.ok && s.asked != 0 { v.span(class: "why") { v => say(mut v, s.trouble) } } } }
                 v.td { v => mood(mut v, s, now) }
-                v.td(class: "n") { v => v.text("${s.tools}") }
-                v.td(class: "when wide") { v => v.text(ago(s.seen, now)) }
+                v.td(class: "n") { v => say(mut v, "${s.tools}") }
+                v.td(class: "when wide") { v => say(mut v, ago(s.seen, now)) }
             } } }
         } } } }
         v.section(class: "panel") { v =>
-            v.h2 { v => v.text("Add a source") }
+            v.h2 { v => say(mut v, "Add a source") }
             post(mut v, "/sources/add", "fields") { v =>
                 v.div(class: "two") { v =>
                     field(mut v, "Name", "name", "text", "The first part of its tools' paths: small letters, digits and _.", [("required", ""), ("maxlength", "40"), ("autocomplete", "off")])
                     v.label(class: "field") { v =>
-                        v.span { v => v.text("What it is") }
+                        v.span { v => say(mut v, "What it is") }
                         v.select { v => { v.attr("name", "kind"); v.option("mcp", "An MCP server", true); v.option("api", "An HTTP API with an OpenAPI description", false) } }
-                        v.span(class: "hint") { v => v.text("Each operation of an API becomes a tool. The descriptions of Google's APIs work too.") }
+                        v.span(class: "hint") { v => say(mut v, "Each operation of an API becomes a tool. The descriptions of Google's APIs work too.") }
                     }
                     v.div(class: "row") { v => field(mut v, "Address", "url", "url", "Of the MCP server, or of the API's description: JSON, or YAML when it is not too long.", [("required", ""), ("placeholder", "https://example.com/mcp")]) }
                     field(mut v, "Header for its key", "header", "text", "Only if it takes a key. To sign in instead, leave both empty.", [("placeholder", "Authorization"), ("autocomplete", "off")])
@@ -205,7 +227,7 @@ pub fn sources_page(b: Book, now: i64, why: str) -> str {
                 }
                 v.div(class: "acts") { v => send(mut v, "Add", "first") }
             }
-            v.p(class: "hint") { v => v.text("A server started on this machine is added in settings.json only, since it runs a command.") }
+            v.p(class: "hint") { v => say(mut v, "A server started on this machine is added in settings.json only, since it runs a command.") }
         }
     }
 }
@@ -214,7 +236,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
     let st = state_of(b, s.name)
     let at = b.states.find_index({ x => x.name == s.name }) ?? 0
     let tools = b.catalog.tools.filter { t => t.source == at }
-    frame(s.name, "/sources") { v =>
+    frame("/sources") { v =>
         v.div(class: "title") { v =>
             title(mut v, s.name, if s.command.is_empty() { s.url.clone() } else { "started on this machine" })
             if s.command.is_empty() && s.headers.is_empty() && (s.oauth || !st.ok) { post(mut v, "/sources/sign-in", "") { v => { hidden(mut v, "name", s.name); send(mut v, if s.oauth || st.ok { "Sign in again" } else { "Sign in" }, if st.ok { "" } else { "first" }) } } }
@@ -222,7 +244,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
         note(mut v, why)
         if client { v.section(class: "panel") { v => post(mut v, "/sources/sign-in", "fields") { v =>
             hidden(mut v, "name", s.name)
-            v.label(class: "field") { v => { v.span { v => v.text("Return address to give the provider") }; v.code(class: "secret") { v => v.text("${page_of(b)}api/oauth/callback") } } }
+            v.label(class: "field") { v => { v.span { v => say(mut v, "Return address to give the provider") }; v.code(class: "secret") { v => say(mut v, "${page_of(b)}api/oauth/callback") } } }
             v.div(class: "two") { v =>
                 field(mut v, "Client ID", "client", "text", "", [("required", ""), ("autocomplete", "off")])
                 field(mut v, "Client secret", "secret", "password", "Empty if it has none.", [("autocomplete", "off")])
@@ -231,15 +253,15 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
             v.div(class: "acts") { v => send(mut v, "Continue", "first") }
         } } }
         v.section(class: "panel") { v =>
-            v.p { v => { mood(mut v, st, now); v.text(if st.seen == 0 { "" } else { ", last answer ${ago(st.seen, now)}" }) } }
-            if !st.ok && !st.trouble.is_empty() { v.p(class: "sub") { v => v.text(st.trouble) } }
+            v.p { v => { mood(mut v, st, now); say(mut v, if st.seen == 0 { "" } else { ", last answer ${ago(st.seen, now)}" }) } }
+            if !st.ok && !st.trouble.is_empty() { v.p(class: "sub") { v => say(mut v, st.trouble) } }
         }
         v.section(class: "panel") { v =>
-            v.h2 { v => v.text(some(tools.len(), "tool", "tools")) }
-            if tools.is_empty() { v.p(class: "sub") { v => v.text("They appear here once the source has answered.") } }
-            v.ul(class: "tools") { v => for t in tools { v.li { v => { v.code { v => v.text(t.name) }; if t.risky { v.span(class: "warn") { v => v.text("  asks first") } }; v.p { v => v.text(first(t.about, 240)) } } } } }
+            v.h2 { v => say(mut v, some(tools.len(), "tool", "tools")) }
+            if tools.is_empty() { v.p(class: "sub") { v => say(mut v, "They appear here once the source has answered.") } }
+            v.ul(class: "tools") { v => for t in tools { v.li { v => { v.code { v => say(mut v, t.name) }; if t.risky { v.span(class: "warn") { v => say(mut v, "  asks first") } }; v.p { v => say(mut v, first(t.about, 240)) } } } } }
         }
-        v.details(class: "panel") { v => { v.summary { v => v.text("Remove this source") }; post(mut v, "/sources/remove", "acts") { v => { hidden(mut v, "name", s.name); send(mut v, "Remove ${s.name} and its key", "danger"); v.span(class: "hint") { v => v.text("Clients lose its tools at once.") } } } } }
+        v.details(class: "panel") { v => { v.summary { v => say(mut v, "Remove this source") }; post(mut v, "/sources/remove", "acts") { v => { hidden(mut v, "name", s.name); send(mut v, "Remove ${s.name} and its key", "danger"); v.span(class: "hint") { v => say(mut v, "Clients lose its tools at once.") } } } } }
     }
 }
 
@@ -248,58 +270,58 @@ fn host_of(url: str) -> str { let h = url[(url.find("://") ?? 0) + 3..].clone();
 /// `token`: where the code they bring back is changed for a token, which the user must know when it is elsewhere.
 pub fn leave_page(name: str, url: str, token: str) -> str {
     let to = host_of(url)
-    frame("Sign in", "/sources") { v =>
+    frame("/sources") { v =>
         title(mut v, "Sign in to $name", "You will come back here once you have agreed.")
-        if host_of(token) != to { v.p(class: "note") { v => v.text("${host_of(token)} will then get the access you give, and hand it to Magma. Go on only if it belongs to the same provider.") } }
-        v.div(class: "acts") { v => { v.link(url, class: "btn first") { v => v.text("Continue to $to") }; v.link("/sources/$name", class: "btn plain") { v => v.text("Cancel") } } }
+        if host_of(token) != to { v.p(class: "note") { v => say(mut v, "${host_of(token)} will then get the access you give, and hand it to Magma. Go on only if it belongs to the same provider.") } }
+        v.div(class: "acts") { v => { v.link(url, class: "btn first") { v => say(mut v, "Continue to $to") }; v.link("/sources/$name", class: "btn plain") { v => say(mut v, "Cancel") } } }
     }
 }
 
 // ---- clients ----
 
 pub fn clients_page(b: Book, why: str) -> str {
-    frame("Clients", "/clients") { v =>
+    frame("/clients") { v =>
         title(mut v, "Clients", "Each agent, or group of agents, has its key and its rights.")
         note(mut v, why)
         if !b.settings.profiles.is_empty() { v.section(class: "panel") { v => v.div(class: "scroll") { v => v.table { v =>
-            v.thead { v => v.tr { v => { v.th { v => v.text("Client") }; v.th { v => v.text("May use") }; v.th { v => v.text("You approve") } } } }
+            v.thead { v => v.tr { v => { v.th { v => say(mut v, "Client") }; v.th { v => say(mut v, "May use") }; v.th { v => say(mut v, "You approve") } } } }
             v.tbody { v => for p in b.settings.profiles { v.tr { v =>
-                v.td { v => v.link("/clients/${p.name}") { v => v.text(p.name) } }
-                v.td { v => v.text(if p.allow.contains("*") { "every source" } else { some(p.allow.len(), "rule", "rules") }) }
-                v.td { v => v.text(if p.approval == "page" { "on this page" } else { "through the agent" }) }
+                v.td { v => v.link("/clients/${p.name}") { v => say(mut v, p.name) } }
+                v.td { v => say(mut v, if p.allow.contains("*") { "every source" } else { some(p.allow.len(), "rule", "rules") }) }
+                v.td { v => say(mut v, if p.approval == "page" { "on this page" } else { "through the agent" }) }
             } } }
         } } } }
         v.section(class: "panel") { v =>
-            v.h2 { v => v.text("Add a client") }
+            v.h2 { v => say(mut v, "Add a client") }
             post(mut v, "/clients/add", "fields") { v => { field(mut v, "Name", "name", "text", "Small letters, digits and _.", [("required", ""), ("maxlength", "40"), ("autocomplete", "off")]); v.div(class: "acts") { v => send(mut v, "Make its key", "first") } } }
         }
     }
 }
 
 fn rules(mut v: web.View<()>, label: str, name: str, hint: str, all: Vec<str>) {
-    v.label(class: "field") { v => { v.span { v => v.text(label) }; v.el("textarea") { v => { v.attr("name", name); v.attr("spellcheck", "false"); v.text(std.text.join(all, "\n")) } }; v.span(class: "hint") { v => v.text(hint) } } }
+    v.label(class: "field") { v => { v.span { v => say(mut v, label) }; v.el("textarea") { v => { v.attr("name", name); v.attr("spellcheck", "false"); v.text(std.text.join(all, "\n")) } }; v.span(class: "hint") { v => say(mut v, hint) } } }
 }
 
 /// `key`: the address and the key just made, a line each, shown this once.
 pub fn client_page(p: Profile, why: str, key: str) -> str {
-    frame(p.name, "/clients") { v =>
+    frame("/clients") { v =>
         title(mut v, p.name, "")
         note(mut v, why)
         if !key.is_empty() { v.section(class: "panel") { v =>
             let l = key.lines()
-            v.h2 { v => v.text("Its key, shown this once") }
-            v.code(class: "secret") { v => v.text(l[1]) }
-            v.p(class: "sub") { v => v.text("For Claude Code:") }
-            v.code(class: "secret") { v => v.text("claude mcp add --transport http magma ${l[0]} --header \"Authorization: Bearer ${l[1]}\"") }
+            v.h2 { v => say(mut v, "Its key, shown this once") }
+            v.code(class: "secret") { v => say(mut v, l[1]) }
+            v.p(class: "sub") { v => say(mut v, "For Claude Code:") }
+            v.code(class: "secret") { v => say(mut v, "claude mcp add --transport http magma ${l[0]} --header \"Authorization: Bearer ${l[1]}\"") }
         } }
         v.section(class: "panel") { v => post(mut v, "/clients/save", "fields") { v =>
             hidden(mut v, "name", p.name)
             v.label(class: "field") { v =>
-                v.span { v => v.text("Where you approve calls") }
+                v.span { v => say(mut v, "Where you approve calls") }
                 v.select { v => { v.attr("name", "approval"); v.option("page", "Only on this page", p.approval == "page"); v.option("agent", "In the conversation: the agent passes your answer on", p.approval != "page") } }
-                v.span(class: "hint") { v => v.text("An agent that was misled could say yes in your place. This page cannot be answered by an agent that has only its key.") }
+                v.span(class: "hint") { v => say(mut v, "An agent that was misled could say yes in your place. This page cannot be answered by an agent that has only its key.") }
             }
-            v.p(class: "sub") { v => v.text("A tool that can change or destroy something needs your approval. Lists of paths, one a line, make exceptions; a final * stands for anything.") }
+            v.p(class: "sub") { v => say(mut v, "A tool that can change or destroy something needs your approval. Lists of paths, one a line, make exceptions; a final * stands for anything.") }
             v.div(class: "two") { v =>
                 rules(mut v, "Tools it may use", "allow", "* alone: every tool.", p.allow)
                 rules(mut v, "Without your approval", "risky", "Called at once, even though they can change or destroy.", p.risky)
@@ -308,10 +330,10 @@ pub fn client_page(p: Profile, why: str, key: str) -> str {
             }
             v.div(class: "acts") { v => send(mut v, "Save", "first") }
         } }
-        v.details(class: "panel") { v => { v.summary { v => v.text("New key, or remove") }; v.div(class: "acts") { v => {
+        v.details(class: "panel") { v => { v.summary { v => say(mut v, "New key, or remove") }; v.div(class: "acts") { v => {
             post(mut v, "/clients/key", "") { v => { hidden(mut v, "name", p.name); send(mut v, "Make a new key", "") } }
             post(mut v, "/clients/remove", "") { v => { hidden(mut v, "name", p.name); send(mut v, "Remove ${p.name}", "danger") } }
-            v.span(class: "hint") { v => v.text("The present key stops working at once.") }
+            v.span(class: "hint") { v => say(mut v, "The present key stops working at once.") }
         } } } }
     }
 }
@@ -319,7 +341,7 @@ pub fn client_page(p: Profile, why: str, key: str) -> str {
 // ---- outside ----
 
 pub fn login_page(new: bool, why: str) -> str {
-    frame(if new { "Set up" } else { "Sign in" }, "") { v =>
+    frame("") { v =>
         title(mut v, if new { "Set up Magma" } else { "Magma" }, if new { "Choose the password of this page." } else { "" })
         note(mut v, why)
         post(mut v, "/login", "panel fields") { v =>
@@ -329,5 +351,5 @@ pub fn login_page(new: bool, why: str) -> str {
         }
     }
 }
-pub fn nothing_here() -> str { frame("Magma", "") { v => { title(mut v, "Page not found", "There is nothing at this address."); v.link("/", class: "btn") { v => v.text("Back to Magma") } } } }
-pub fn sorry(why: str) -> str { frame("Magma", "") { v => { title(mut v, "That did not work", why); v.link("/", class: "btn") { v => v.text("Back to Magma") } } } }
+pub fn nothing_here() -> str { frame("") { v => { title(mut v, "Page not found", "There is nothing at this address."); v.link("/", class: "btn") { v => say(mut v, "Back to Magma") } } } }
+pub fn sorry(why: str) -> str { frame("") { v => { title(mut v, "That did not work", why); v.link("/", class: "btn") { v => say(mut v, "Back to Magma") } } } }
