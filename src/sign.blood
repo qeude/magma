@@ -65,7 +65,7 @@ fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs
     let places: Vec<str> = [if first.status == 401 && first.session.starts_with("$origin/") { first.session.clone() } else { "" }, "$origin/.well-known/oauth-protected-resource$path", "$origin/.well-known/oauth-protected-resource"]
     for v in look(door, verb, places) { if about.is_null() && !list(v, "authorization_servers").is_empty() { about = v.clone() } }
     let resource = words(about, "resource")
-    if !resource.is_empty() && !holds(resource, s.url) { return .Err("${s.name} says that its tokens are for $resource, which is not its address: nothing was sent.") }
+    if !resource.is_empty() && !holds(resource, s.url) { return .Err("${s.name} says that its tokens are for $resource, which is not its address: nothing was sent. If you know that address, add the source there instead.") }
     let servers = list(about, "authorization_servers")
     let issuer = if servers.is_empty() { origin.clone() } else { servers[0].clone() }
     if !safe(issuer, near) { return .Err(mute) }
