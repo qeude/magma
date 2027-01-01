@@ -25,7 +25,13 @@ build/magma serve data build
 | `docker build --target test .` | both, as GitHub does |
 | `docker build -t magma . && tests/image.sh magma` | the image, by the steps of the README |
 
-The README says what each folder holds.
+## Where things are
+
+- `src/`: the server, in Blood.
+- `runner/`: `runner.c` runs one piece of code with QuickJS, `fetch.c` talks to the sources, and `wait.c` starts it at the first question. [How it works](docs/how-it-works.md) says how they fit together.
+- `tests/`: `check.py` has what an agent can and cannot do, on pretend sources, and `hostile.py` what nobody honest would send.
+- `deploy/`: the systemd service, and the start of the Docker image.
+- `docs/`: what people read to use it. A change to what they see goes there too.
 
 ## Pull requests
 
