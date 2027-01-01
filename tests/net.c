@@ -15,10 +15,18 @@ int getaddrinfo(const char *name, const char *port, const struct addrinfo *ask, 
   if (f) fclose(f);
   return *out ? 0 : EAI_NONAME;
 }
+static struct sockaddr_in said[1024];   // what each connection was asked to reach
 int connect(int fd, const struct sockaddr *a, socklen_t n) {
   int (*real)(int, const struct sockaddr *, socklen_t) = dlsym(RTLD_NEXT, "connect"); struct sockaddr_in b;
-  if (a->sa_family == AF_INET && (memcpy(&b, a, sizeof b), ntohl(b.sin_addr.s_addr) >> 8 == 0xCB0071)) { b.sin_addr.s_addr = htonl(INADDR_LOOPBACK); return real(fd, (void *)&b, sizeof b); }
+  if (fd >= 0 && fd < 1024) said[fd].sin_family = 0;
+  if (a->sa_family == AF_INET && (memcpy(&b, a, sizeof b), ntohl(b.sin_addr.s_addr) >> 8 == 0xCB0071)) { if (fd < 1024) said[fd] = b; b.sin_addr.s_addr = htonl(INADDR_LOOPBACK); return real(fd, (void *)&b, sizeof b); }
   return real(fd, a, n);
+}
+// An older libcurl, as in Debian 12, asks the system where a connection leads.
+int getpeername(int fd, struct sockaddr *a, socklen_t *n) {
+  int (*real)(int, struct sockaddr *, socklen_t *) = dlsym(RTLD_NEXT, "getpeername"); socklen_t room = *n; int r = real(fd, a, n);
+  if (!r && a->sa_family == AF_INET && fd < 1024 && said[fd].sin_family) memcpy(a, &said[fd], room < sizeof said[fd] ? room : sizeof said[fd]);
+  return r;
 }
 static FILE *opened(const char *which, const char *path, const char *mode) {
   FILE *(*real)(const char *, const char *) = dlsym(RTLD_NEXT, which); const char *ours = getenv("TEST_CA");
