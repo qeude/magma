@@ -68,9 +68,9 @@ A new call comes below the others, and the page does not reload by itself while 
 
 ## Limits
 
-One client cannot take everything from the others. When agents share a key, they share these:
+One profile cannot take everything from the others. Agents that share a key share these:
 
-| | for one client | for all |
+| | for one profile | for all |
 |---|---|---|
 | Runs that go on at once. Others wait for their turn | 8 | 31 |
 | Runs that wait for you | 12 | 24 |

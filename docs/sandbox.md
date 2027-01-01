@@ -37,7 +37,7 @@ A call that fails does not throw: look at `ok`. A path that does not exist, or t
 | One call, or the result | 8 MB, and 250,000 values |
 | A page | 2 MB, and 200 pages for a client |
 
-A run ends when its client closes the connection, unless it has asked for an approval. [Clients](clients.md#limits) has what all the runs of a client share.
+A run ends when its client closes the connection, unless it has asked for an approval. [Profiles](profiles.md#limits) has what all the runs of a profile share.
 
 There is no `fetch`, no file, no `import` and no timer: everything goes through `tools`. Nothing stays from one run to the next.
 

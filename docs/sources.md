@@ -72,7 +72,7 @@ The Docker image has Node. This example needs its folder first: `docker exec mag
 
 ## When Magma asks them
 
-Magma asks each source for its tools when it starts, every six hours, on SIGHUP, and when you choose it on the page. A source that does not answer keeps the tools it had. It is asked again within seconds, then less and less often. A [new tool](clients.md#rights) waits for your approval until you have seen it.
+Magma asks each source for its tools when it starts, every six hours, on SIGHUP, and when you choose it on the page. A source that does not answer keeps the tools it had. It is asked again within seconds, then less and less often. A [new tool](profiles.md#rights) waits for your approval until you have seen it.
 
 One source may give up to 5000 tools, 16 MB, 1,000,000 values in their schemas, and 5 minutes of waiting. Beyond that its list is refused, and it keeps the tools it had.
 

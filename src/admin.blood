@@ -361,7 +361,7 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             let paths: Vec<str> = []
             for i in 0..b.catalog.tools.len() { let t = b.catalog.tools[i].clone(); if b.catalog.sources[t.source].name == name && chosen.contains(b.label(t)) && ruled(b.catalog.path(i)) { paths.push(b.catalog.path(i)) } }
             if paths.is_empty() { return bad("No tool was chosen.") }
-            let why = change(h, "clients/$client: $name without approval", { mut set =>
+            let why = change(h, "profiles/$client: $name without approval", { mut set =>
                 let .Some(i) = set.profiles.find_index({ p => p.name == client }) else { return "There is no client named $client." }
                 for p in paths { if !set.profiles[i].risky.contains(p) { set.profiles[i].risky.push(p.clone()) } }
                 ""

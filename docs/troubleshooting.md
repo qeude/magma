@@ -14,8 +14,8 @@ Look at the log first: `docker logs magma`, or `journalctl --user -u magma`. The
 | After a sign-in, the browser comes back to the wrong address | Put the address you use in `url`, in `settings.json`, and restart Magma |
 | "Magma does not know the name" | You opened the page over plain HTTP by a name that could be a stranger's. Put that address in `url`, in `settings.json`, and restart Magma |
 | Every tool of a source asks for approval | The source does not say which ones are safe, or has not answered since Magma was updated. Choose those that may go without asking on the page of the source |
-| `too many calls already wait` | Answer those on the page Approvals, or let them expire: [limits](clients.md#limits) |
-| `too much is on its way` | The client has more than 64 MB of requests, code and unread answers: [limits](clients.md#limits) |
+| `too many calls already wait` | Answer those on the page Approvals, or let them expire: [limits](profiles.md#limits) |
+| `too much is on its way` | The client has more than 64 MB of requests, code and unread answers: [limits](profiles.md#limits) |
 | `an answer with too much in it`, `hold 48 MB at most` | The agent asked for more than Magma takes: it must ask for less, or make fewer calls together |
 | `this tool has no argument` | The agent gave an HTTP API something that it would not get. `tools.describe.tool()` gives the arguments |
 | A local server fails with the systemd service, and works by hand | The service hides your home: [Local servers](sources.md#local-servers) |
