@@ -12,7 +12,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body)))
         for k, v in h.items(): self.send_header(k.replace("_", "-"), v)
         self.end_headers(); self.wfile.write(body)
-    def rest(self, body): self.say(404 if "404" in self.path else 200, json.dumps({"path": self.path, "auth": self.headers.get("Authorization"), "body": body}).encode())
+    def rest(self, body): self.say(404 if "404" in self.path else 200, json.dumps({"error": {"message": "no " + self.path}, "path": self.path, "auth": self.headers.get("Authorization"), "body": body}).encode())
     def do_GET(self): self.rest("")
     def do_POST(self):
         global opened, renewed, wiped

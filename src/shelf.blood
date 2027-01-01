@@ -17,6 +17,8 @@ pub fn Shelf.keep(mut s: Shelf, run: u64, ids: Vec<str>, all: Vec<Held>) -> bool
     let runs: Vec<u64> = []
     for h in s.held.values() { if !runs.contains(h.run) { runs.push(h.run) } }
     if all.len() > ASKED || !runs.contains(run) && runs.len() >= PAUSED { return false }
+    // Those it asked before are answered: only the last ones are known, for the request that comes for their result.
+    for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run { let _ = s.held.remove(id) } } }
     for i in 0..ids.len() { s.held.insert(ids[i].clone(), all[i].clone()) }
     true
 }
@@ -38,7 +40,8 @@ pub fn Shelf.left(s: Shelf, run: u64) -> Vec<str> {
     out
 }
 
-pub fn Shelf.forget(mut s: Shelf, run: u64) {
+/// The end of a run. Gives the request that had just come for it, if one did: somebody must answer it.
+pub fn Shelf.forget(mut s: Shelf, run: u64) -> Option<Target> {
     for id in s.held.keys() { if s.held.lookup(id) is .Some(h) { if h.run == run { let _ = s.held.remove(id) } } }
-    let _ = s.back.remove(run)
+    s.back.remove(run)
 }

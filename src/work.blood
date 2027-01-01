@@ -67,10 +67,19 @@ fn settle(h: Hall, c: Catalog, who: Profile, calls: Vec<Call>, agreed: bool, mut
         out = "$out{\"id\":${made[i].id},\"result\":$result}\n"
         let good = r.trouble.is_empty() && !(member(r.result, "isError").as_bool() ?? false)
         // What a source says of a failure may hold the user's data: only that it did not answer is written.
-        notes.push(Note { at, client: who.name.clone(), what: made[i].path.clone(), how: if good { "done" } else { "failed" }, ms, why: if r.trouble.starts_with("${far[i].source.name} ") || r.trouble.starts_with("${far[i].source.name}:") { first(r.trouble, 160) } else { "" } })
+        notes.push(Note { at, client: who.name.clone(), what: made[i].path.clone(), how: if good { "done" } else { "failed" }, ms, why: in_short(far[i].source.name, r.trouble) })
     }
     write_notes(h, notes)
     out
+}
+
+/// What the journal says of a failure: the status alone, since the source's own words may repeat what it was asked.
+fn in_short(name: str, trouble: str) -> str {
+    if trouble.is_empty() { return "" }
+    let start = "$name answered HTTP "
+    if !trouble.starts_with(start) { return "$name did not answer" }
+    let code = trouble[start.len()..].clone()
+    "$start${code[..code.find(":") ?? code.len()]}"
 }
 
 /// The beginning of a text, in whole characters.
@@ -169,7 +178,7 @@ fn converse(h: Hall, c: Catalog, who: Profile, mut child: std.sys.IoChild, code:
             let v: std.json.Value = std.json.Value.parse_bytes(rx.view_of()[used..i]) catch { _ => .Null }
             used = i + 1
             if words(v, "t") != "call" { last = v; break }
-            calls.push(Call { id: member(v, "id").as_u64() ?? 0, path: words(v, "path"), args: member(v, "args") })
+            calls.push(Call { id: member(v, "id").as_u64() ?? 0, path: words(v, "path"), args: if member(v, "args").is_object() { member(v, "args") } else { std.json.Value.parse("{}") ?? .Null } })
         }
         if !last.is_null() { return report(last) }
         rx.consume(used)
@@ -197,7 +206,11 @@ fn execute(h: Hall, c: Catalog, j: Job, mut sessions: Map<str, str>, done: std.s
     let result = converse(h, c, j.who, mut child, j.code, mut seat, mut sessions, done, bell)
     std.sys.IoChild.abort(move child)
     if !result.is_empty() { reply(h, mut seat, result, done, bell) }
-    h.shelf.with { mut s => s.forget(run) }
+    let late: Option<Target> = h.shelf.with { mut s => s.forget(run) }
+    if late is .Some(x) {
+        let _ = done.try_send(Done { fd: x.fd, serial: x.serial, body: "{\"jsonrpc\":\"2.0\",\"id\":${x.id},\"result\":${failed("this run has ended, and its result was given already")}}" })
+        bell.wake()
+    }
 }
 
 pub fn work(h: Hall, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, bell: std.sys.Waker) needs { Hands } {
