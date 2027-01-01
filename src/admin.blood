@@ -153,9 +153,23 @@ fn lines_of(s: str) -> Vec<str> {
 }
 fn source_of(b: Book, name: str) -> Option<Source> { for s in b.settings.sources { if s.name == name { return .Some(s.clone()) } }; .None }
 
-/// Reads the description of an HTTP API: the address its calls go to, and what DIR/rest/NAME.json will hold. Or what is wrong.
-fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.sys.Process } {
-    let got = carry(h.door, [Letter { method: "GET", url: url.clone(), heads: ["Accept: application/json, application/yaml;q=0.9, */*;q=0.5"], body: "" }])[0].clone()
+/// Where an address to add is, for good: "home", the user's own network, or "public". Or what is wrong.
+fn placed(h: Hall, url: str) -> std.Result<str, str> needs { Out } {
+    match whereabouts(h.door, url) {
+        "public" => .Ok("public"),
+        "private" => .Ok("home"),
+        "both" => .Err("${host_of(url)} has both public and private addresses, so Magma cannot tell whether it is on your own network. If it is, add it in settings.json with \"network\": \"home\"."),
+        _ => .Err("${host_of(url)} could not be found."),
+    }
+}
+
+/// Whether what is sent to this source can be read on the internet on its way.
+fn bare_wire(h: Hall, s: Source) -> bool needs { Out } { s.url.starts_with("http://") && (!s.headers.is_empty() || s.oauth) && s.network != "home" && (far(s) || whereabouts(h.door, s.url) != "private") }
+
+/// Reads the description of an HTTP API: the address its calls go to, what DIR/rest/NAME.json will hold, and where that address is. Or what is wrong.
+fn describe(h: Hall, url: str) -> std.Result<(str, str, str), str> needs { Out, std.sys.Process } {
+    let from = match placed(h, url) { .Ok(x) => x, .Err(why) => return .Err(why.clone()) }
+    let got = carry(h.door, [Letter { method: "${if from == "home" { "" } else { "~" }}GET", url: url.clone(), heads: ["Accept: application/json, application/yaml;q=0.9, */*;q=0.5"], body: "" }])[0].clone()
     if got.status != 200 { return .Err(if got.status == 0 { "The description could not be fetched: ${got.body}" } else { "The description could not be fetched: HTTP ${got.status}" }) }
     let cmd = std.sys.argv_command(["${h.bin}/magma-run", "describe"])
     cmd.env = .Some([])
@@ -175,8 +189,9 @@ fn describe(h: Hall, url: str) -> std.Result<(str, str), str> needs { Out, std.s
     let at = words(v, "url")
     if !proper(at) || !at.starts_with("https://") && !at.starts_with("http://") { return .Err("The description gives no address for its calls.") }
     // A description from the internet has no business in this network; one of this network may speak of it.
-    if inner(h.door, at) && !inner(h.door, url) { return .Err("The description sends its calls to ${host_of(at)}, a private address, and does not come from one itself.") }
-    .Ok((at, text))
+    let to = match placed(h, at) { .Ok(x) => x, .Err(why) => return .Err("The description sends its calls elsewhere: $why") }
+    if to == "home" && from != "home" { return .Err("The description sends its calls to ${host_of(at)}, a private address, and does not come from one itself.") }
+    .Ok((at, text, to))
 }
 
 /// The user's word on calls that wait.
@@ -209,9 +224,10 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
         "/profiles" => Reply { status: "200 OK", body: profiles_page(b, "") },
         "/pages" => Reply { status: "200 OK", body: leaves_page(leaves(h.dir), now) },
         "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, 300), now) },
-        "/api/oauth/callback" => come_back(h, b, f, mut again),
+        "/api/oauth/callback" => come_back(h, b, r.path, f, mut again),
         _ => {
-            if r.path.starts_with("/sources/") { if source_of(b, name) is .Some(s) { return Reply { status: "200 OK", body: source_page(b, s, now, "", false) } } }
+            if r.path.starts_with("/api/oauth/callback/") { return come_back(h, b, r.path, f, mut again) }
+            if r.path.starts_with("/sources/") { if source_of(b, name) is .Some(s) { return Reply { status: "200 OK", body: source_page(b, s, now, if bare_wire(h, s) { "Its key travels over the internet in clear, since its address is not https://: anybody on the way can read it." } else { "" }, false) } } }
             if r.path.starts_with("/pages/") { for l in leaves(h.dir) {
                 if r.path == "/pages/${l.id}" { return Reply { status: "200 OK", body: leaf_page(l, now) } }
                 if r.path == "/pages/${l.id}/raw" {
@@ -226,7 +242,7 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
     }
 }
 
-fn come_back(h: Hall, b: Book, f: web.Form, mut again: bool) -> Reply needs { Out } {
+fn come_back(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs { Out } {
     let state = f.get("state") ?? ""
     let now = today()
     let t: Option<Trip> = h.desk.with { mut a => a.trips.remove(state) }
@@ -237,7 +253,8 @@ fn come_back(h: Hall, b: Book, f: web.Form, mut again: bool) -> Reply needs { Ou
     let why = if trip.site != s.url { "The address of this source has changed: start the sign-in again." }
         else if now - trip.at > 900 { "The sign-in took more than 15 minutes: start it again." }
         else if !said.is_empty() { "The sign-in was refused: ${f.get("error_description") ?? said}" }
-        else if !from.is_empty() && !trip.issuer.is_empty() && from != trip.issuer { "The answer comes from another sign-in server: nothing was kept." }
+        else if !trip.redirect.ends_with(path) || !from.is_empty() && !trip.issuer.is_empty() && from != trip.issuer { "The answer comes from another sign-in server: nothing was kept." }
+        else if from.is_empty() && trip.names { "The answer does not say which sign-in server it comes from, though this one always does: nothing was kept." }
         else { end_sign(h, trip, f.get("code") ?? "") }
     if !why.is_empty() { return Reply { status: "400 Bad Request", body: source_page(b, s, now, why, false) } }
     let name = trip.source.clone()
@@ -284,18 +301,21 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             let api = f.get("kind") == .Some("api")
             let made = ""
             let signs = false
+            let network = ""
             let why = if !fine_name(name) { "A name has small letters, digits and _ only, and starts with a letter." }
                 else if !url.starts_with("https://") && !url.starts_with("http://") || !proper(url) { "The address must start with https:// or http://, and name its host plainly." }
                 else if head.contains(":") || head.contains(" ") || odd(head) || odd(value) || head.is_empty() != value.is_empty() { "Give both the name of the header and its value, or neither." }
                 else { "" }
-            if why.is_empty() && api { match describe(h, url) { .Ok(x) => { let (at, text) = x; url = at.clone(); made = text.clone(); signs = !words(member(std.json.Value.parse(text) ?? .Null, "signin"), "token").is_empty() || at.starts_with("https://") && host_of(at).ends_with(".googleapis.com") }, .Err(x) => why = x.clone() } }
+            if why.is_empty() && api { match describe(h, url) { .Ok(x) => { let (at, text, to) = x; url = at.clone(); network = to.clone(); made = text.clone(); signs = !words(member(std.json.Value.parse(text) ?? .Null, "signin"), "token").is_empty() || at.starts_with("https://") && host_of(at).ends_with(".googleapis.com") }, .Err(x) => why = x.clone() } }
+            if why.is_empty() && !api { match placed(h, url) { .Ok(x) => network = x.clone(), .Err(x) => why = x.clone() } }
+            if why.is_empty() && network == "public" && url.starts_with("http://") && !value.is_empty() { why = "The key would go to $url over the internet in clear, where anybody on the way can read it. Nothing was kept. Use an https:// address." }
             if why.is_empty() { why = change(h, "sources/$name: added", { mut set =>
                     if set.sources.any({ s => s.name == name }) { "There is already a source named $name." } else {
                         if api {
                             let good = try { std.sys.Fs.make_dir_all("${h.dir}/rest")?; save_private("${h.dir}/rest/$name.json", made)?; true } catch { _ => false }
                             if !good { return "the description could not be written" }
                         }
-                        set.sources.push(Source { name: name.clone(), connection: "main", rest: api, signs: signs, url: url.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
+                        set.sources.push(Source { name: name.clone(), connection: "main", rest: api, signs: signs, url: url.clone(), network: network.clone(), headers: if head.is_empty() { [] } else { ["$head: $value"] } })
                         ""
                     } }) }
             if !why.is_empty() { return Reply { status: "400 Bad Request", body: sources_page(b, now, why) } }

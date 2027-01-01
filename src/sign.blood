@@ -1,11 +1,11 @@
 /// Signing in to a source with OAuth 2.1: finds its sign-in server, makes itself known there, sends the user, and takes the token they bring back.
 namespace magma
 
-/// A sign-in that began, by its `state`.
-pub struct Trip { source: str, verifier: str, url: str, client: str, secret: str, redirect: str, resource: str, issuer: str, scope: str, at: i64, site: str, verb: str }
+/// A sign-in that began, by its `state`. `names`: its server always says who it is when it answers.
+pub struct Trip { source: str, verifier: str, url: str, client: str, secret: str, redirect: str, resource: str, issuer: str, scope: str, at: i64, site: str, verb: str, names: bool = false }
 /// What beginning gave: where to send the user, or that the source needs a client made by hand, or why it fails.
 pub enum Gate { Open { url: str, state: str, trip: Trip }, NeedsClient { why: str }, Shut { why: str } }
-struct Server2 { issuer: str, authorize: str, token: str, register: str, resource: str, scope: str, auth: Vec<str>, grants: Vec<str>, verb: str = "!" }
+struct Server2 { issuer: str, authorize: str, token: str, register: str, resource: str, scope: str, auth: Vec<str>, grants: Vec<str>, verb: str = "!", names: bool = false }
 
 fn random_url(n: u64) -> str needs { std.sys.Random } fails { std.sys.IoError, std.os.Errno } { std.enc.base64_str(std.sys.Random.bytes(n)?, .UrlNoPad) }
 
@@ -53,8 +53,9 @@ fn list(v: std.json.Value, key: str) -> Vec<str> {
     out
 }
 
-/// Whether an address leads to this machine or to a private network.
-fn inner(door: str, url: str) -> bool needs { Out } { let r = carry(door, [Letter { method: "!HEAD", url: url.clone(), heads: [], body: "" }])[0].clone(); r.status == 0 && r.body == "a private address" }
+/// What is before the method of each request of a sign-in. A source of the user's own network may send to it. A public one may not, nor one that is
+/// not surely private: for those added before this was kept, it is looked up each time.
+fn bounds(door: str, s: Source) -> str needs { Out } { if far(s) { "!" } else if s.network == "home" || whereabouts(door, s.url) == "private" { "?" } else { "!" } }
 
 fn ping(method: str, url: str) -> Letter { Letter { method: method.clone(), url: url.clone(), heads: ["Content-Type: application/json", "Accept: application/json, text/event-stream"], body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}" } }
 
@@ -69,14 +70,12 @@ fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs
         let authorize = words(v, "authorize")
         let token = words(v, "token")
         if !safe(authorize, local(s.url)) || !safe(token, local(s.url)) { return .Err(mute) }
-        return .Ok(Server2 { issuer: "", authorize, token, register: "", resource: "", scope: words(v, "scope"), auth: [], grants: [], verb: if inner(door, s.url) { "?" } else { "!" } })
+        return .Ok(Server2 { issuer: "", authorize, token, register: "", resource: "", scope: words(v, "scope"), auth: [], grants: [], verb: bounds(door, s) })
     }
     let (origin, path) = cut(s.url)
     let near = local(s.url)
-    let first = carry(door, [ping("!POST", s.url)])[0].clone()
-    // A source of the user's own network may send to it. A public one may not.
-    let verb = if first.status == 0 && first.body == "a private address" { "?" } else { "!" }
-    if verb == "?" { first = carry(door, [ping("?POST", s.url)])[0].clone() }
+    let verb = bounds(door, s)
+    let first = carry(door, [ping("${verb}POST", s.url)])[0].clone()
     let about: std.json.Value = .Null
     let places: Vec<str> = [if first.status == 401 && first.session.starts_with("$origin/") { first.session.clone() } else { "" }, "$origin/.well-known/oauth-protected-resource$path", "$origin/.well-known/oauth-protected-resource"]
     for v in look(door, verb, places) { if about.is_null() && !list(v, "authorization_servers").is_empty() { about = v.clone() } }
@@ -87,6 +86,7 @@ fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs
     if !safe(issuer, near) { return .Err(mute) }
     let (io, ip) = cut(issuer)
     if ip == "/" { ip = "" }
+    let weak = ""
     for v in look(door, verb, ["$io/.well-known/oauth-authorization-server$ip", "$io/.well-known/openid-configuration$ip", "$io$ip/.well-known/openid-configuration"]) {
         let said = words(v, "issuer")
         if said.is_empty() || said != issuer && "$said/" != issuer && said != "$issuer/" { continue }
@@ -94,26 +94,37 @@ fn find_server(door: str, dir: str, s: Source) -> std.Result<Server2, str> needs
         let token = words(v, "token_endpoint")
         let register = words(v, "registration_endpoint")
         if !safe(authorize, near) || !safe(token, near) || !register.is_empty() && !safe(register, near) { continue }
+        // Without it, a code that somebody else gets is enough for a token.
+        let proofs = list(v, "code_challenge_methods_supported")
+        if !proofs.is_empty() && !proofs.contains("S256") { weak = "The sign-in server of ${s.name} does not take the proof that Magma gives (PKCE with S256): nothing was sent."; continue }
         let scopes = list(about, "scopes_supported")
         if !scopes.is_empty() && list(v, "scopes_supported").contains("offline_access") && !scopes.contains("offline_access") { scopes.push("offline_access") }
-        return .Ok(Server2 { issuer: said, authorize, token, register, resource: if resource.is_empty() { s.url.clone() } else { resource }, scope: std.text.join(scopes, " "), auth: list(v, "token_endpoint_auth_methods_supported"), grants: list(v, "grant_types_supported"), verb })
+        return .Ok(Server2 { issuer: said, authorize, token, register, resource: if resource.is_empty() { s.url.clone() } else { resource }, scope: std.text.join(scopes, " "), auth: list(v, "token_endpoint_auth_methods_supported"), grants: list(v, "grant_types_supported"), verb, names: member(v, "authorization_response_iss_parameter_supported").as_bool() ?? false })
     }
-    .Err(mute)
+    .Err(if weak.is_empty() { mute } else { weak })
 }
 
 /// `home`: the address of the web page, with its last /. `client`, `secret`, `scope`: given by the user, or empty.
 pub fn begin_sign(door: str, dir: str, s: Source, home: str, client: str, secret: str, scope: str, now: i64) -> Gate needs { Out, std.sys.Random } {
     let w = match find_server(door, dir, s) { .Ok(x) => x, .Err(why) => return .Shut { why: why.clone() } }
     // Nor is the user's browser sent into their own network by a source of the internet.
-    if w.verb == "!" && (inner(door, w.authorize) || inner(door, w.token)) { return .Shut { why: "${s.name} is on the internet, but its sign-in page is at a private address: nothing was sent." } }
-    let redirect = "${home}api/oauth/callback"
+    if w.verb == "!" { for x in [w.authorize.clone(), w.token.clone()][..].to_vec() {
+        let at = whereabouts(door, x)
+        if at.is_empty() { return .Shut { why: "${host_of(x)}, where ${s.name} sends to sign in, could not be found: nothing was sent." } }
+        if at != "public" { return .Shut { why: "${s.name} is on the internet, but its sign-in page is at a private address: nothing was sent." } }
+    } }
+    if w.verb == "!" && s.url.starts_with("http://") { return .Shut { why: "${s.name} is on the internet and its address is not https://: anybody on the way could read its token. Nothing was sent." } }
+    // An address for each source, so that the answer of one server never passes for that of another. Those who signed in before have a client that knows only the old one.
+    let shared = "${home}api/oauth/callback"
+    let redirect = "$shared/${s.name}"
     let id = client.clone()
     let pass = secret.clone()
     let want = if scope.is_empty() { w.scope.clone() } else { scope.clone() }
     // Known there already: the same client serves again.
     if id.is_empty() {
         let old = std.json.decode<Token>(std.sys.Fs.read_text("$dir/tokens/${s.name}.json") catch { _ => "" }) catch { _ => Token { access: "", expires: 0, refresh: "", url: "", client: "", secret: "" } }
-        if !old.client.is_empty() && old.url == w.token && (old.redirect == redirect || w.register.is_empty()) { id = old.client.clone(); pass = old.secret.clone(); if want.is_empty() { want = old.scope.clone() } }
+        let own = old.redirect.ends_with("/api/oauth/callback/${s.name}")
+        if !old.client.is_empty() && old.url == w.token && (old.redirect == redirect || old.redirect == shared || w.register.is_empty()) { id = old.client.clone(); pass = old.secret.clone(); if !own { redirect = shared.clone() }; if want.is_empty() { want = old.scope.clone() } }
     }
     if id.is_empty() {
         if w.register.is_empty() { return .NeedsClient { why: "${s.name} does not let programs register by themselves. Create an OAuth client at its provider, with the return address below, then give it here." } }
@@ -130,7 +141,7 @@ pub fn begin_sign(door: str, dir: str, s: Source, home: str, client: str, secret
         let state = random_url(24)?
         let challenge = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier))[..], .UrlNoPad)
         let url = "${w.authorize}${if w.authorize.contains("?") { "&" } else { "?" }}response_type=code&client_id=${escape(id)}&redirect_uri=${escape(redirect)}&state=$state&code_challenge=$challenge&code_challenge_method=S256${if want.is_empty() { "" } else { "&scope=${escape(want)}" }}${if w.resource.is_empty() { "" } else { "&resource=${escape(w.resource)}" }}"
-        .Open { url, state, trip: Trip { source: s.name.clone(), verifier, url: w.token.clone(), client: id, secret: pass, redirect, resource: w.resource.clone(), issuer: w.issuer.clone(), scope: want, at: now, site: s.url.clone(), verb: w.verb.clone() } }
+        .Open { url, state, trip: Trip { source: s.name.clone(), verifier, url: w.token.clone(), client: id, secret: pass, redirect, resource: w.resource.clone(), issuer: w.issuer.clone(), scope: want, at: now, site: s.url.clone(), verb: w.verb.clone(), names: w.names } }
     } catch { _ => .Shut { why: "no random number could be had" } }
 }
 
@@ -148,6 +159,6 @@ pub fn end_sign(h: Hall, t: Trip, code: str) -> str needs { Out } {
     let lasts = lasting(v, if refresh.is_empty() { 0 } else { 3600 })
     let token = Token { access, expires: if lasts == 0 { 0 } else { today() + lasts }, refresh, url: t.url.clone(), client: t.client.clone(), secret: t.secret.clone(), redirect: t.redirect.clone(), resource: t.resource.clone(), scope: t.scope.clone(), site: t.site.clone(), far: t.verb == "!" }
     let text = std.json.encode(token)
-    let good = h.tokens.with { mut _n => try { std.sys.Fs.make_dir_all("${h.dir}/tokens")?; let held = std.sys.Fs.lock_path("${h.dir}/tokens/${t.source}.lock")?; defer std.sys.Fs.Lock.release(move held); save_private("${h.dir}/tokens/${t.source}.json", text)?; true } catch { _ => false } }
+    let good = try { std.sys.Fs.make_dir_all("${h.dir}/tokens")?; let held = std.sys.Fs.lock_path("${h.dir}/tokens/${t.source}.lock")?; defer std.sys.Fs.Lock.release(move held); h.tokens.with({ mut _n => save_private("${h.dir}/tokens/${t.source}.json", text)? }); true } catch { _ => false }
     if good { "" } else { "the token could not be written" }
 }

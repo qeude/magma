@@ -3,6 +3,8 @@ import { parse } from 'yaml';
 
 const VERBS = ['get', 'put', 'post', 'delete', 'patch', 'head', 'options'], MOST = 24000, WHOLE = 12 << 20;
 const KEPT = ['type', 'description', 'enum', 'const', 'format', 'default', 'minimum', 'maximum', 'minLength', 'maxLength', 'pattern', 'required'];
+// Headers that would make another call of this one: another method, another host, or the end of the request elsewhere.
+const STEERS = /^(x[-_]http[-_]method.*|x[-_]method.*|x[-_](forwarded|original|rewrite)[-_].*|x[-_]host|forwarded|host|cookie|connection|content[-_]length|transfer[-_]encoding|te|trailer|upgrade|expect|keep[-_]alive|proxy[-_].*)$/i;
 const list = x => Array.isArray(x) ? x : [], own = x => x && typeof x === 'object' && !Array.isArray(x) ? x : {};
 const short = s => { s = String(s ?? '').trim(); return s.length > 1000 ? s.slice(0, 1000) + '…' : s; };
 
@@ -74,7 +76,7 @@ function open(d, from) {
       }
       if (!json || op.servers || item.servers || ps.some(p => p.in === 'path' && ['label', 'matrix'].includes(p.style))) { skipped++; continue; }
       for (const p of ps) {
-        if (!['path', 'query', 'header'].includes(p.in) || p.in === 'header' && /^(accept|content-type|authorization)$/i.test(p.name) || p.name in properties || p.name === 'body' && body) continue;
+        if (!['path', 'query', 'header'].includes(p.in) || p.in === 'header' && (/^(accept|content-type|authorization)$/i.test(p.name) || STEERS.test(p.name)) || p.name in properties || p.name === 'body' && body) continue;
         properties[p.name] = fit(find, { ...own(p.schema ?? own(Object.values(own(p.content))[0]).schema ?? p), ...(p.description ? { description: p.description } : {}) });
         if (p.required || p.in === 'path') required.push(p.name);
         if (p.in === 'query') { route.query.push(p.name); const by = way(p, old); if (by) (route.ways ??= []).push({ name: p.name, by }); }

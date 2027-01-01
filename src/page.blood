@@ -244,7 +244,7 @@ pub fn source_page(b: Book, s: Source, now: i64, why: str, client: bool) -> str 
         note(mut v, why)
         if client { v.section(class: "panel") { v => post(mut v, "/sources/sign-in", "fields") { v =>
             hidden(mut v, "name", s.name)
-            v.label(class: "field") { v => { v.span { v => say(mut v, "Return address to give the provider") }; v.code(class: "secret") { v => say(mut v, "${page_of(b)}api/oauth/callback") } } }
+            v.label(class: "field") { v => { v.span { v => say(mut v, "Return address to give the provider") }; v.code(class: "secret") { v => say(mut v, "${page_of(b)}api/oauth/callback/${s.name}") } } }
             v.div(class: "two") { v =>
                 field(mut v, "Client ID", "client", "text", "", [("required", ""), ("autocomplete", "off")])
                 field(mut v, "Client secret", "secret", "password", "Empty if it has none.", [("autocomplete", "off")])
