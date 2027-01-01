@@ -13,6 +13,9 @@ Look at the log first: `docker logs magma`, or `journalctl --user -u magma`. The
 | A source on my machine does not answer, with Docker | Inside the container, `127.0.0.1` is the container. Start it with `--add-host host.docker.internal:host-gateway` and use `host.docker.internal` |
 | After a sign-in, the browser comes back to the wrong address | Put the address you use in `url`, in `settings.json`, and restart Magma |
 | A local server fails | Give `PATH` and `HOME` in its `env`: it gets nothing else. Try its command by hand with `env -i` |
+| `has both public and private addresses` | Magma cannot tell whether the source is yours. [Say so by hand](sources.md#on-your-network-or-on-the-internet) |
+| `a private address` | The source was added as one of the internet, and its name now leads to your network. If that is right, set its `network` to `"home"` |
+| `gives more than 5000 tools`, `16 MB` or `too much in it` | The source lists more than Magma takes: see [the limits](sources.md#when-magma-asks-them) |
 | `is forbidden to this profile` | The call is in `deny` |
 | A call that waited is gone | It waits an hour, and a restart forgets it. Ask the agent again |
 | A change in `settings.json` does nothing | Send SIGHUP. `port` and `url` need a restart |

@@ -13,6 +13,7 @@ pub struct Source {
     env: Vec<str> = [],        // NAME=value: all the local server gets
     rest: bool = false,
     oauth: bool = false,       // its token is in DIR/tokens/NAME.json
+    network: str = "",         // "home": the user's own, "public": the internet, and then never a private address; "": not said
 }
 /// A profile. `key`: the SHA-256 of what it shows, in hexadecimal. `allow`: paths of tools, where a final * stands for anything.
 /// `risky`: the same, for the tools that destroy or change something. Unless they are here, they wait for approval.

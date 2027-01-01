@@ -50,6 +50,13 @@ pub fn carry(door: str, all: Vec<Letter>) -> Vec<Heard> needs { Out } {
     out
 }
 
+/// Whether a source is on the internet, as decided when it was added: it then leads nowhere else.
+pub fn far(s: Source) -> bool { s.command.is_empty() && !s.network.is_empty() && s.network != "home" }
+/// What is before the method of each request to a source, see fetch.c.
+fn reach(s: Source) -> str { if far(s) { "~" } else { "" } }
+/// Where the host of an address is: "public", "private", "both", or "" when it cannot be found. Nothing is sent to it.
+pub fn whereabouts(door: str, url: str) -> str needs { Out } { let r = carry(door, [Letter { method: "WHERE", url: url.clone(), heads: [], body: "" }])[0].clone(); if r.status == 200 { r.body } else { "" } }
+
 /// A message to an MCP server: a question when `id` is not 0. magma-fetch gives those to a local program their ids.
 fn letter(s: Source, token: str, session: str, id: u64, method: str, params: str) -> Letter {
     let ask = "\"method\":${quote(method)}${if params.is_empty() { "" } else { ",\"params\":$params" }}}"
@@ -63,7 +70,7 @@ fn letter(s: Source, token: str, session: str, id: u64, method: str, params: str
     if !token.is_empty() { heads.push("Authorization: Bearer $token") }
     for h in ["Content-Type: application/json", "Accept: application/json, text/event-stream", "MCP-Protocol-Version: $SPEAKS"][..].to_vec() { heads.push(h.clone()) }
     if !session.is_empty() && session != "-" { heads.push("Mcp-Session-Id: $session") }
-    Letter { method: "POST", url: s.url.clone(), heads, body: "{\"jsonrpc\":\"2.0\",${if id == 0 { "" } else { "\"id\":$id," }}$ask" }
+    Letter { method: "${reach(s)}POST", url: s.url.clone(), heads, body: "{\"jsonrpc\":\"2.0\",${if id == 0 { "" } else { "\"id\":$id," }}$ask" }
 }
 
 /// The answer to a question, alone or among the events of a stream.
@@ -160,7 +167,7 @@ fn rest(s: Source, token: str, route: str, args: std.json.Value) -> Letter fails
     if r.body { heads.push("Content-Type: ${if odd(r.kind) { "application/json" } else { r.kind }}") }
     // The method is a word of the line that fetch.c reads, where others mean something else.
     let method = if ["GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OPTIONS"][..].to_vec().contains(r.method) { r.method.clone() } else { "GET" }
-    Letter { method: method.clone(), url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
+    Letter { method: "${reach(s)}$method", url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
 }
 
 pub fn escape(s: str) -> str {
@@ -211,7 +218,7 @@ fn renewed(door: str, dir: str, s: Source) -> str needs { Out } {
     if !t.site.is_empty() && t.site != s.url { return "" }
     if t.expires > now() + 60 || t.refresh.is_empty() { return t.access }
     let form = "grant_type=refresh_token&refresh_token=${escape(t.refresh)}&client_id=${escape(t.client)}${if t.secret.is_empty() { "" } else { "&client_secret=${escape(t.secret)}" }}${if t.resource.is_empty() { "" } else { "&resource=${escape(t.resource)}" }}"
-    let h = carry(door, [Letter { method: "${if t.far { "!" } else { "?" }}POST", url: t.url.clone(), heads: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"], body: form }])[0].clone()
+    let h = carry(door, [Letter { method: "${if t.far || far(s) { "!" } else { "?" }}POST", url: t.url.clone(), heads: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"], body: form }])[0].clone()
     let v: std.json.Value = std.json.Value.parse(h.body) catch { _ => .Null }
     let access = words(v, "access_token")
     if h.status != 200 || access.is_empty() { return t.access }
