@@ -1,14 +1,16 @@
-# Publishes a version, when somebody asks: Actions, release, Run workflow. Or: gh workflow run release -f bump=minor
+# Publishes a version each night when what people install has changed, or at once: Actions, release, Run workflow. Or: gh workflow run release
 # It builds the commit at the tip of main, whose checks must have passed.
 name: release
 on:
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       bump:
-        description: What changed since the last version
+        description: "auto: as each night. Nothing new, no version; minor if a pull request has the label enhancement, else patch"
         type: choice
-        options: [patch, minor, major]
-        default: patch
+        options: [auto, patch, minor, major]
+        default: auto
 permissions: {}
 concurrency:
   group: release
@@ -23,22 +25,39 @@ jobs:
     permissions:
       contents: read
       checks: read
+      pull-requests: read
     outputs:
       version: ${{ steps.next.outputs.version }}
     steps:
       - id: next
         env:
           GH_TOKEN: ${{ github.token }}
-          BUMP: ${{ inputs.bump }}
+          BUMP: ${{ inputs.bump || 'auto' }}
+          # What changes nothing for those who install.
+          ASIDE: '^(\.github/|docs/|tests/|[^/]*\.md$|\.gitignore$)'
         run: |
+          set -euo pipefail
+          last=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases -L 1 --json tagName --jq '.[0].tagName // "v0.0.0"')
+          if [ "$BUMP" = auto ]; then
+            BUMP='patch'
+            if [ "$last" != v0.0.0 ]; then
+              new=$(gh api "repos/$GITHUB_REPOSITORY/compare/$last...$GITHUB_SHA")
+              changed=$(jq --arg aside "$ASIDE" 'any(.files[]; .filename | test($aside) | not)' <<< "$new")
+              if [ "$changed" = false ]; then echo "Nothing new to install since $last" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+              for sha in $(jq -r '.commits[].sha' <<< "$new"); do
+                labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '.[].labels[].name')
+                if grep -qx enhancement <<< "$labels"; then BUMP=minor; fi
+              done
+            fi
+          fi
           state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ok" --jq '[.check_runs[].conclusion] | first // "missing"')
           if [ "$state" != success ]; then echo "::error::The checks of this commit: $state"; exit 1; fi
-          last=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases -L 1 --json tagName --jq '.[0].tagName // "v0.0.0"')
           IFS=. read -r a b c <<< "${last#v}"
           case $BUMP in major) a=$((a + 1)) b=0 c=0;; minor) b=$((b + 1)) c=0;; *) c=$((c + 1));; esac
           echo "version=$a.$b.$c" >> "$GITHUB_OUTPUT"; echo "$last, then v$a.$b.$c" >> "$GITHUB_STEP_SUMMARY"
   build:
     needs: [plan]
+    if: needs.plan.outputs.version != ''
     strategy:
       matrix:
         include:

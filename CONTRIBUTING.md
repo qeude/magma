@@ -28,7 +28,7 @@ The README says what each folder holds.
 
 ## Pull requests
 
-- One subject each. The title says what changes for the person who uses Magma: it becomes a line of the release notes.
+- One subject each. The title says what changes for the person who uses Magma: it becomes a line of the release notes. A new feature gets the label `enhancement`.
 - A fix comes with a line in `tests/check.py` that failed before.
 - No key, no private address and no name of a real machine or person.
 
@@ -36,4 +36,6 @@ Your contribution is under the licence of the project, MIT.
 
 ## Publish a version
 
-For the maintainer: Actions, release, Run workflow. Or `gh workflow run release -f bump=minor`. It builds the tip of `main`, if its checks passed.
+Each night, if something that people install has changed on `main` and its checks passed, a version is published. Documentation, tests and workflows alone do not make one. The number goes up by a patch, or by a minor when a pull request has the label `enhancement`.
+
+For the maintainer: `gh workflow run release` does it at once, and `-f bump=major` is for a change that breaks something.
