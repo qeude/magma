@@ -28,7 +28,7 @@ FROM scratch AS files
 COPY --from=build /magma/build/magma /magma/build/magma-run /magma/build/magma-wait /magma/build/magma-fetch /magma/LICENSE /
 
 # Node, because most local MCP servers need it.
-FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates libcurl4 >/dev/null && rm -rf /var/lib/apt/lists/* && install -d -o node -g node -m 700 /data
 COPY --from=files / /opt/magma/
 USER node
