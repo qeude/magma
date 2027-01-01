@@ -113,7 +113,7 @@ fn enter(h: Hall, b: Book, head: str, f: web.Form) -> Reply needs { std.sys.Fs, 
     }
 }
 
-/// Declines the calls that wait for a source or from a client that is no more.
+/// Declines the calls that wait for a source or from a profile that is no more.
 fn prune(h: Hall) {
     let book = h.book()
     book.with { b => h.shelf.with { mut s => for id in s.held.keys() { if s.held.lookup(id) is .Some(x) { if x.said is .Waits {
@@ -202,11 +202,11 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
     if !inside { return Reply { status: if r.path == "/login" || r.path == "/" { "200 OK" } else { "401 Unauthorized" }, body: login_page(new, "") } }
     if post { return act(h, b, r.path, f, mut again) }
     // Cut only after what is known: elsewhere it could fall within a character.
-    let name = if r.path.starts_with("/sources/") || r.path.starts_with("/clients/") { r.path[9..].clone() } else { "" }
+    let name = if r.path.starts_with("/sources/") { r.path[9..].clone() } else if r.path.starts_with("/profiles/") { r.path[10..].clone() } else { "" }
     match r.path {
         "/" => { let w = h.shelf.with { mut s => waiting_of(s) }; Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "Refresh: 60\r\n" }, body: waiting_page(b, w, last_notes(h.dir, 400), now) } },
         "/sources" => Reply { status: "200 OK", body: sources_page(b, now, "") },
-        "/clients" => Reply { status: "200 OK", body: clients_page(b, "") },
+        "/profiles" => Reply { status: "200 OK", body: profiles_page(b, "") },
         "/pages" => Reply { status: "200 OK", body: leaves_page(leaves(h.dir), now) },
         "/journal" => Reply { status: "200 OK", body: journal_page(last_notes(h.dir, 300), now) },
         "/api/oauth/callback" => come_back(h, b, f, mut again),
@@ -220,7 +220,7 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
                     return Reply { status: "200 OK", policy: JAIL, heads: "X-DNS-Prefetch-Control: off\r\n", body: std.sys.Fs.read_text("${h.dir}/pages/${l.id}.html") catch { _ => "" } }
                 }
             } }
-            if r.path.starts_with("/clients/") { for p in b.settings.profiles { if p.name == name { return Reply { status: "200 OK", body: client_page(p, "", "") } } } }
+            if r.path.starts_with("/profiles/") { for p in b.settings.profiles { if p.name == name { return Reply { status: "200 OK", body: profile_page(p, "", "") } } } }
             Reply { status: "404 Not Found", body: nothing_here() }
         },
     }
@@ -250,20 +250,20 @@ fn come_back(h: Hall, b: Book, f: web.Form, mut again: bool) -> Reply needs { Ou
 fn new_key(h: Hall, name: str, fresh: bool) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let key = std.enc.hex_str(std.sys.Random.bytes(24) catch { _ => return bad("no random number could be had") })
     let hash = sha(key)
-    let why = change(h, "clients/$name: new key", { mut set =>
+    let why = change(h, "profiles/$name: new key", { mut set =>
         let at = set.profiles.find_index { p => p.name == name }
-        if fresh && at is .Some(_) { "There is already a client named $name." }
+        if fresh && at is .Some(_) { "There is already a profile named $name." }
         else if at is .Some(i) { set.profiles[i].key = hash.clone(); "" }
         else if fresh { set.profiles.push(Profile { name: name.clone(), key: hash.clone(), allow: ["*"], approval: "page" }); "" }
-        else { "There is no client named $name." }
+        else { "There is no profile named $name." }
     })
     let book = h.book()
     let out = book.with { b =>
         let found: Option<Profile> = .None
         for p in b.settings.profiles { if p.name == name { found = .Some(p.clone()) } }
-        if !why.is_empty() { Reply { status: "400 Bad Request", body: clients_page(b, why) } }
-        else if found is .Some(p) { Reply { status: "200 OK", body: client_page(p, "", "${page_of(b)}mcp\n$key") } }
-        else { bad("the client could not be read again") }
+        if !why.is_empty() { Reply { status: "400 Bad Request", body: profiles_page(b, why) } }
+        else if found is .Some(p) { Reply { status: "200 OK", body: profile_page(p, "", "${page_of(b)}mcp\n$key") } }
+        else { bad("the profile could not be read again") }
     }
     std.sync.Shared.release(move book)
     out
@@ -328,11 +328,11 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
                 .Shut { why } => Reply { status: "400 Bad Request", body: source_page(b, s, now, why, false) },
             }
         },
-        "/clients/add" => if fine_name(name) { new_key(h, name, true) } else { Reply { status: "400 Bad Request", body: clients_page(b, "A name has small letters, digits and _ only, and starts with a letter.") } },
-        "/clients/key" => new_key(h, name, false),
-        "/clients/save" => {
-            let why = change(h, "clients/$name: rights", { mut set =>
-                let .Some(i) = set.profiles.find_index({ p => p.name == name }) else { return "There is no client named $name." }
+        "/profiles/add" => if fine_name(name) { new_key(h, name, true) } else { Reply { status: "400 Bad Request", body: profiles_page(b, "A name has small letters, digits and _ only, and starts with a letter.") } },
+        "/profiles/key" => new_key(h, name, false),
+        "/profiles/save" => {
+            let why = change(h, "profiles/$name: rights", { mut set =>
+                let .Some(i) = set.profiles.find_index({ p => p.name == name }) else { return "There is no profile named $name." }
                 set.profiles[i].allow = lines_of(f.get("allow") ?? "")
                 set.profiles[i].risky = lines_of(f.get("risky") ?? "")
                 set.profiles[i].ask = lines_of(f.get("ask") ?? "")
@@ -340,9 +340,9 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
                 set.profiles[i].approval = if f.get("approval") == .Some("agent") { "agent" } else { "page" }
                 ""
             })
-            if why.is_empty() { go("/clients/$name") } else { bad(why) }
+            if why.is_empty() { go("/profiles/$name") } else { bad(why) }
         },
-        "/clients/remove" => { let why = change(h, "clients/$name: removed", { mut set => { set.profiles.retain({ p => p.name != name }); "" } }); if why.is_empty() { go("/clients") } else { bad(why) } },
+        "/profiles/remove" => { let why = change(h, "profiles/$name: removed", { mut set => { set.profiles.retain({ p => p.name != name }); "" } }); if why.is_empty() { go("/profiles") } else { bad(why) } },
         _ => Reply { status: "404 Not Found", body: nothing_here() },
     }
 }

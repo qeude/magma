@@ -14,7 +14,7 @@ pub struct Source {
     rest: bool = false,
     oauth: bool = false,       // its token is in DIR/tokens/NAME.json
 }
-/// A client. `key`: the SHA-256 of what it shows, in hexadecimal. `allow`: paths of tools, where a final * stands for anything.
+/// A profile. `key`: the SHA-256 of what it shows, in hexadecimal. `allow`: paths of tools, where a final * stands for anything.
 /// `risky`: the same, for the tools that destroy or change something. Unless they are here, they wait for approval.
 /// `ask`: the same, for the calls that wait for the user's approval, as risky ones do. `PATH?NAME` takes only the calls that give the argument NAME.
 /// `approval`: who brings the user's answer: "agent", or "page" when only the web page can.
@@ -145,7 +145,7 @@ pub fn Catalog.leave(c: Catalog, who: Profile, i: u64, args: std.json.Value) -> 
     let no = caught(who.deny, path, args)
     if !no.is_empty() {
         let with = if no.contains("?") { " with `${no[(no.find("?") ?? 0) + 1..]}`" } else { "" }
-        return .Never { why: "$path$with is forbidden to this client. Do not look for a way around: tell the user" }
+        return .Never { why: "$path$with is forbidden to this profile. Do not look for a way around: tell the user" }
     }
     if !caught(who.ask, path, args).is_empty() || c.tools[i].risky && !covers(who.risky, path) { .Ask } else { .Go }
 }
