@@ -61,4 +61,4 @@ OAuth sign-in (a token must come from elsewhere), OpenAPI documents, asking a pe
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). The build includes [QuickJS](https://bellard.org/quickjs/) and [sucrase](https://github.com/alangpierce/sucrase), both MIT.
+[MIT](LICENSE). The build includes [QuickJS](https://bellard.org/quickjs/) and [sucrase](https://github.com/alangpierce/sucrase), both MIT too.
