@@ -1,0 +1,42 @@
+/// HTTP/1.1 requests and answers.
+namespace magma
+
+pub const MAX_HEAD: u64 = 32768
+pub const MAX_BODY: u64 = 4194304
+
+pub struct Request { method: str, path: str, head: str, body: str }
+pub enum Parsed { More, Bad, Got { request: Request, used: u64 } }
+
+/// The value of a header, "" when absent.
+pub fn header(head: str, name: str) -> str {
+    for l in head.lines() {
+        let colon = l.find(":") ?? 0
+        if colon > 0 && std.text.eq_ignore_ascii_case(l[..colon], name) { return l[colon + 1..].clone().trim() }
+    }
+    ""
+}
+
+/// The first whole request of `rx`.
+pub fn parse_request(rx: [u8]) -> Parsed {
+    let n = rx.len()
+    let end: u64 = 0
+    for i in 3..std.num.min(n, MAX_HEAD) {
+        if rx[i] == '\n' && rx[i - 1] == '\r' && rx[i - 2] == '\n' && rx[i - 3] == '\r' { end = i + 1; break }
+    }
+    if end == 0 { return if n >= MAX_HEAD { .Bad } else { .More } }
+    let head = std.text.from_utf8_lossy(rx[..end])
+    let first = head.lines()[0].split(" ")
+    if first.len() < 3 || !first[1].starts_with("/") { return .Bad }
+    if !header(head, "transfer-encoding").is_empty() { return .Bad }
+    let length = header(head, "content-length")
+    let size = if length.is_empty() { 0 } else { std.num.parse_u64(length) ?? (MAX_BODY + 1) }
+    if size > MAX_BODY { return .Bad }
+    if n < end + size { return .More }
+    let mark = first[1].find("?") ?? first[1].len()
+    .Got { request: Request { method: first[0].clone(), path: first[1][..mark].clone(), head, body: std.text.from_utf8_lossy(rx[end..end + size]) }, used: end + size }
+}
+
+pub fn answer(mut out: std.bytes.Bytes, status: str, extra: str, body: str) {
+    out.push_str("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\n$extra\r\n")
+    out.push_str(body)
+}

@@ -1,0 +1,15 @@
+# ~/.config/systemd/user/magma.service
+[Unit]
+Description=Magma
+After=network-online.target
+
+[Service]
+ExecStart=%h/magma/bin/magma serve %h/magma/data %h/magma/bin
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

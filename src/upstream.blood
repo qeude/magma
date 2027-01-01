@@ -1,0 +1,252 @@
+/// Questions to the sources. magma-fetch carries them: it does the TLS, keeps the connections and runs the local programs.
+namespace magma
+
+pub bundle Out = { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock }
+/// `status` 0: no answer, and `body` says why.
+pub struct Heard { status: u64, session: str, body: str }
+/// What a source answered: the JSON of its result, or why there is none. `session` is to be sent with the next question.
+pub struct Said { result: std.json.Value, trouble: str, session: str }
+pub struct Letter { method: str, url: str, heads: Vec<str>, body: str }
+
+const SPEAKS: str = "2025-06-18"
+const MOST: u64 = 20000000
+
+fn lost(why: str) -> Heard { Heard { status: 0, session: "", body: why.clone() } }
+
+/// Sends all at once, and gives the answers in the same order. The ids begin at 1.
+pub fn carry(door: str, all: Vec<Letter>) -> Vec<Heard> needs { Out } {
+    let out: Vec<Heard> = []
+    for _ in all { out.push(lost("no answer")) }
+    if all.is_empty() { return out }
+    let say = std.bytes.Bytes.new()
+    for i in 0..all.len() {
+        let heads = std.text.join(all[i].heads, "\n")
+        say.push_str("${i + 1} ${all[i].method} ${all[i].url.len()} ${heads.len()} ${all[i].body.len()}\n${all[i].url}$heads${all[i].body}")
+    }
+    let fd = std.sys.Unix.connect(door) catch { _ => return out }
+    defer std.sys.Net.close_quiet(move fd)
+    let at: u64 = 0
+    while at < say.len() { at += std.sys.Net.send_from(fd, say, at) catch { _ => return out } }
+    let rx = std.bytes.Bytes.new()
+    let left = all.len()
+    while left > 0 {
+        let got = std.sys.Net.recv_upto(fd, mut rx, 65536) catch { _ => return out }
+        if got == 0 { return out }
+        while left > 0 {
+            let nl: u64 = 0
+            while nl < rx.len() && rx.view_of()[nl] != '\n' { nl += 1 }
+            if nl == rx.len() { break }
+            let w = std.text.from_utf8_lossy(rx.view_of()[..nl]).split(" ")
+            if w.len() != 4 { return out }
+            let n = w.map { x => std.num.parse_u64(x) ?? (MOST * 2) }
+            if n[0] == 0 || n[0] > all.len() || n[2] + n[3] > MOST { return out }
+            let from = nl + 1
+            if rx.len() < from + n[2] + n[3] { break }
+            out[n[0] - 1] = Heard { status: n[1], session: std.text.from_utf8_lossy(rx.view_of()[from..from + n[2]]), body: std.text.from_utf8_lossy(rx.view_of()[from + n[2]..from + n[2] + n[3]]) }
+            rx.consume(from + n[2] + n[3])
+            left -= 1
+        }
+    }
+    out
+}
+
+/// A JSON-RPC message to an MCP server. A local program needs its id to be its place among those sent together.
+fn letter(s: Source, token: str, session: str, body: str) -> Letter {
+    if !s.command.is_empty() {
+        let heads: Vec<str> = []
+        for a in s.command { heads.push("arg $a") }
+        for e in s.env { heads.push("env $e") }
+        return Letter { method: "RUN", url: s.name.clone(), heads, body: body.clone() }
+    }
+    let heads = s.headers.clone()
+    if !token.is_empty() { heads.push("Authorization: Bearer $token") }
+    for h in ["Content-Type: application/json", "Accept: application/json, text/event-stream", "MCP-Protocol-Version: $SPEAKS"][..].to_vec() { heads.push(h.clone()) }
+    if !session.is_empty() && session != "-" { heads.push("Mcp-Session-Id: $session") }
+    Letter { method: "POST", url: s.url.clone(), heads, body: body.clone() }
+}
+
+/// The answer to a question, alone or among the events of a stream.
+fn message(body: str) -> std.json.Value {
+    if body.trim().starts_with("{") { return std.json.Value.parse(body) catch { _ => .Null } }
+    for event in body.replace("\r\n", "\n").split("\n\n") {
+        let data: Vec<str> = []
+        for l in event.lines() { if l.starts_with("data:") { data.push(l[5..].clone()) } }
+        let v: std.json.Value = std.json.Value.parse(std.text.join(data, "\n")) catch { _ => continue }
+        if !member(v, "id").is_null() && member(v, "method").is_null() { return v }
+    }
+    .Null
+}
+
+fn question(id: u64, method: str, params: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${quote(method)},\"params\":$params}" }
+
+/// Why a source gave nothing, in words.
+fn silence(s: Source, h: Heard) -> str { if h.status == 0 { "${s.name}: ${h.body}" } else { "${s.name} answered HTTP ${h.status}" } }
+
+/// Opens a session: what to send from then on, "-" when the source uses none.
+fn greet(door: str, s: Source, token: str) -> Said needs { Out } {
+    if !s.command.is_empty() { return Said { result: .Null, trouble: "", session: "-" } }
+    let h = carry(door, [letter(s, token, "", question(1, "initialize", "{\"protocolVersion\":\"$SPEAKS\",\"capabilities\":{},\"clientInfo\":{\"name\":\"magma\",\"version\":\"0.1\"}}"))])[0].clone()
+    if member(message(h.body), "result").is_null() { return Said { result: .Null, trouble: silence(s, h), session: "" } }
+    let _ = carry(door, [letter(s, token, h.session, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")])
+    Said { result: .Null, trouble: "", session: if h.session.is_empty() { "-" } else { h.session.clone() } }
+}
+
+fn read(s: Source, h: Heard, session: str) -> Said {
+    let m = message(h.body)
+    let wrong = member(m, "error")
+    if !wrong.is_null() { return Said { result: .Null, trouble: words(wrong, "message"), session: session.clone() } }
+    let r = member(m, "result")
+    Said { result: r, trouble: if r.is_null() { silence(s, h) } else { "" }, session: session.clone() }
+}
+
+// ---- REST ----
+
+/// What the catalog keeps of a REST tool: how to call it.
+@derive(std.Json)
+pub struct Route { method: str, path: str, query: Vec<str>, body: bool }
+
+fn plain(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
+
+/// `{name}` in the path and the query come from the arguments; `body` is sent as it is.
+fn rest(s: Source, token: str, route: str, args: std.json.Value) -> Letter fails { std.json.Bad } {
+    let r = std.json.decode<Route>(route)?
+    let path = r.path.clone()
+    while path.contains("{") {
+        let a = path.find("{") ?? 0
+        let b = path.find("}") ?? a
+        if b <= a { break }
+        // One segment only: a slash in an argument must not reach another address.
+        let given = plain(member(args, path[a + 1..b].clone().replace("+", "")))
+        path = "${path[..a]}${escape(if given == "." || given == ".." { "" } else { given })}${path[b + 1..]}"
+    }
+    let asked: Vec<str> = []
+    for q in r.query {
+        let v = member(args, q)
+        if v.is_null() { continue }
+        if v.is_array() { for i in 0..v.len() { asked.push("${escape(q)}=${escape(plain(v.at(i) ?? .Null))}") } } else { asked.push("${escape(q)}=${escape(plain(v))}") }
+    }
+    let heads = s.headers.clone()
+    if !token.is_empty() { heads.push("Authorization: Bearer $token") }
+    let body = member(args, "body")
+    if r.body { heads.push("Content-Type: application/json") }
+    Letter { method: r.method, url: "${s.url}$path${if asked.is_empty() { "" } else { "?${std.text.join(asked, "&")}" }}", heads, body: if r.body && !body.is_null() { body.encode() } else { "" } }
+}
+
+fn escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(s) {
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~' { out.push_byte(c) }
+        else { out.push_str("%${std.text.ascii_upper_str(std.enc.hex_str([c]))}") }
+    }
+    out.to_str() ?? ""
+}
+
+fn read_rest(s: Source, h: Heard) -> Said {
+    if h.status == 0 { return Said { result: .Null, trouble: silence(s, h), session: "-" } }
+    let v: std.json.Value = if h.body.trim().is_empty() { .Null } else { std.json.Value.parse(h.body) catch { _ => .Str { value: h.body.clone() } } }
+    if h.status >= 400 {
+        let why = words(member(v, "error"), "message")
+        return Said { result: .Null, trouble: "${s.name} answered HTTP ${h.status}${if why.is_empty() { "" } else { ": $why" }}", session: "-" }
+    }
+    Said { result: v, trouble: "", session: "-" }
+}
+
+// ---- tokens ----
+
+/// DIR/tokens/SOURCE.json. `expires`: seconds since 1970. Without `refresh` the token is used as it is, until it no longer works.
+@derive(std.Json)
+pub struct Token { access: str, expires: i64, refresh: str, url: str, client: str, secret: str }
+
+fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// The token of a source, renewed when it is about to end; "" when it has none. Callers hold the lock: two renewals at once could void both.
+fn token_of(door: str, dir: str, s: Source) -> str needs { Out } {
+    if !s.oauth { return "" }
+    let file = "$dir/tokens/${s.name}.json"
+    let t = std.json.decode<Token>(std.sys.Fs.read_text(file) catch { _ => return "" }) catch { _ => return "" }
+    if t.expires > now() + 60 || t.refresh.is_empty() { return t.access }
+    let form = "grant_type=refresh_token&refresh_token=${escape(t.refresh)}&client_id=${escape(t.client)}${if t.secret.is_empty() { "" } else { "&client_secret=${escape(t.secret)}" }}"
+    let h = carry(door, [Letter { method: "POST", url: t.url.clone(), heads: ["Content-Type: application/x-www-form-urlencoded", "Accept: application/json"], body: form }])[0].clone()
+    let v: std.json.Value = std.json.Value.parse(h.body) catch { _ => .Null }
+    let access = words(v, "access_token")
+    if h.status != 200 || access.is_empty() { return t.access }
+    t.access = access.clone()
+    t.expires = now() + (member(v, "expires_in").as_i64() ?? 3600)
+    if !words(v, "refresh_token").is_empty() { t.refresh = words(v, "refresh_token") }
+    std.sys.Fs.write_durable(file, std.bytes.of_str(std.json.encode(t)), .Stable) ?? ()
+    access
+}
+
+// ---- asking ----
+
+/// A question to a source. `session`: "" when none is open yet. `route`: how to call a REST tool, whose arguments are `args`.
+pub struct Query { source: Source, method: str, params: str, session: str, route: str = "", args: std.json.Value = .Null }
+
+/// Asks all at once. `again`: those whose source forgot the session are asked once more, in a new one.
+pub fn ask_all(door: str, dir: str, lock: std.sync.Mutex<u64>, all: Vec<Query>, again: bool) -> Vec<Said> needs { Out } {
+    let open: Map<str, str> = Map.new()
+    let tokens: Map<str, str> = Map.new()
+    let out: Vec<Said> = []
+    let sent: Vec<u64> = []
+    let bag: Vec<Letter> = []
+    for i in 0..all.len() {
+        let q = all[i].clone()
+        let s = q.source.clone()
+        out.push(Said { result: .Null, trouble: "${s.name} did not answer", session: "-" })
+        if s.oauth && tokens.lookup(s.name) is .None { let t = lock.with { mut _n => token_of(door, dir, s) }; tokens.insert(s.name.clone(), t) }
+        let token = tokens.lookup(s.name) ?? ""
+        if !q.route.is_empty() {
+            bag.push(rest(s, token, q.route, q.args) catch { _ => continue })
+            sent.push(i)
+            continue
+        }
+        let session = if q.session.is_empty() { open.lookup(s.name) ?? "" } else { q.session.clone() }
+        if session.is_empty() {
+            let g = greet(door, s, token)
+            if !g.trouble.is_empty() { out[i] = g; continue }
+            session = g.session.clone()
+        }
+        open.insert(s.name.clone(), session.clone())
+        out[i].session = session.clone()
+        bag.push(letter(s, token, session, question(bag.len() + 1, q.method, q.params)))
+        sent.push(i)
+    }
+    let heard = carry(door, bag)
+    let gone: Vec<Query> = []
+    let places: Vec<u64> = []
+    for k in 0..sent.len() {
+        let i = sent[k]
+        let s = all[i].source.clone()
+        if !all[i].route.is_empty() { out[i] = read_rest(s, heard[k]); continue }
+        let session = out[i].session.clone()
+        if again && session != "-" && (heard[k].status == 404 || heard[k].status == 400) { let q = all[i].clone(); q.session = ""; gone.push(q); places.push(i); continue }
+        out[i] = read(s, heard[k], session)
+    }
+    if !gone.is_empty() {
+        let found = ask_all(door, dir, lock, gone, false)
+        for k in 0..found.len() { out[places[k]] = found[k].clone() }
+    }
+    out
+}
+
+/// All the tools a source offers, as a list, page after page.
+pub fn gather(door: str, dir: str, lock: std.sync.Mutex<u64>, s: Source) -> Said needs { Out } {
+    if s.rest {
+        let v: std.json.Value = std.json.Value.parse(std.sys.Fs.read_text("$dir/rest/${s.name}.json") catch { _ => return Said { result: .Null, trouble: "${s.name}: rest/${s.name}.json can't be read", session: "" } }) catch { _ => .Null }
+        return Said { result: member(v, "tools"), trouble: "", session: "-" }
+    }
+    let all: Vec<str> = []
+    let session = ""
+    let page = "{}"
+    for _ in 0..50u64 {
+        let said = ask_all(door, dir, lock, [Query { source: s.clone(), method: "tools/list", params: page.clone(), session: session.clone() }], true)[0].clone()
+        if !said.trouble.is_empty() { return said }
+        session = said.session.clone()
+        let tools = member(said.result, "tools").encode()
+        if tools.len() > 2 && tools.starts_with("[") { all.push(tools[1..tools.len() - 1].clone()) }
+        let next = words(said.result, "nextCursor")
+        if next.is_empty() { break }
+        page = "{\"cursor\":${quote(next)}}"
+    }
+    Said { result: std.json.Value.parse("[${std.text.join(all, ",")}]") catch { _ => .Null }, trouble: "", session }
+}

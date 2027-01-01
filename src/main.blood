@@ -1,0 +1,275 @@
+/// Magma: one MCP server in front of many. An agent gets one tool, `execute`, whose code finds and calls the tools of every source.
+///
+///   magma serve DIR BIN     DIR holds settings.json, BIN the helpers magma-run, magma-wait and magma-fetch
+///
+/// One thread serves every connection; four run the agents' code. It listens on 127.0.0.1: `tailscale serve` puts HTTPS in front.
+namespace magma
+
+const LISTENER: u64 = 9223372036854775808
+const STOP: u64 = 9223372036854775809
+const BELL: u64 = 9223372036854775810
+const MAX_CONNS: u64 = 128
+const GUIDE: str = "Runs TypeScript in a sandbox, with the tools of the integrations below. There is no fetch: everything goes through `tools`.\n\n1. `const { items } = await tools.search({ query: \"github issues\", namespace?: \"github\", limit?: 12 })` finds tools.\n2. `await tools.describe.tool({ path: items[0].path })` gives the types of one.\n3. `await tools[path](input)`, or `tools.a.b.c(input)`, calls it: `{ ok: true, data }` or `{ ok: false, error }`.\n\n`return` gives the result; `emit(value)` adds MCP content to it. Calls made together with Promise.all run together."
+
+bundle Sys = { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio }
+
+struct Conn { serial: u64, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, seen: u64, busy: bool = false, close: bool = false }
+struct Server { profiles: Vec<Profile>, names: Vec<str>, conns: Map<i32, Conn>, next: u64 = 1 }
+
+fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000000 }
+
+fn raw_close(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+
+fn watch(mut poll: std.sys.Poller, fd: i32, token: u64, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    let t = std.sys.Token { raw: token }
+    try { std.sys.Poll.modify(mut poll, fd, t, interest)?; true } catch {
+        _ => try { std.sys.Poll.register(mut poll, fd, t, interest)?; true } catch { _ => false },
+    }
+}
+
+fn drop(mut s: Server, mut poll: std.sys.Poller, fd: i32) needs { Sys } {
+    let _ = s.conns.remove(fd)
+    std.sys.Poll.deregister(mut poll, fd) ?? ()
+    raw_close(fd)
+}
+
+fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let at: u64 = 0
+    let open = true
+    while at < c.outbox.len() {
+        let f = std.os.from_raw(fd)
+        let sent: i64 = try { std.sys.Net.send_from(f, c.outbox, at)?.to_i64() } catch { e => if e.kind is .WouldBlock { 0 } else { -1 } }
+        let _ = std.os.into_raw(move f)
+        if sent < 0 { open = false; break }
+        if sent == 0 { break }
+        at += sent.to_u64()
+    }
+    c.outbox.consume(at)
+    if !open { return false }
+    if c.outbox.len() == 0 {
+        if c.close { return false }
+        // An answer sent leaves nothing behind.
+        c.outbox = std.bytes.Bytes.new()
+        if c.inbox.len() == 0 { c.inbox = std.bytes.Bytes.new() }
+    }
+    watch(mut poll, fd, fd.to_u64() + 1, if c.outbox.len() > 0 { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) })
+}
+
+/// Who a request comes from.
+fn Server.knows(s: Server, head: str) -> Option<Profile> {
+    let shown = header(head, "authorization")
+    if !shown.starts_with("Bearer ") { return .None }
+    let mine = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(shown[7..].clone()))[..].to_vec())
+    let found: Option<Profile> = .None
+    for p in s.profiles { if std.crypto.ct_eq(std.bytes.of_str(p.key), std.bytes.of_str(mine)) { found = .Some(p.clone()) } }
+    found
+}
+
+/// The one tool, with the integrations this profile may use.
+fn Server.tool(s: Server, who: Profile) -> str {
+    let names: Vec<str> = []
+    for n in s.names { if who.allow.any({ a => a == "*" || a.starts_with("$n.") || a.ends_with("*") && n.starts_with(a[..a.len() - 1]) }) { names.push("- `$n`") } }
+    "{\"name\":\"execute\",\"description\":${quote("$GUIDE\n\nIntegrations:\n${std.text.join(names, "\n")}")},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"minLength\":1}},\"required\":[\"code\"]}}"
+}
+
+fn wrong(id: str, code: i64, why: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${quote(why)}}}" }
+
+/// Answers one request, or hands its code to a worker.
+fn Server.take(s: Server, r: Request, fd: i32, mut c: Conn, jobs: std.sync.Channel<Job>) {
+    if r.path == "/health" { return answer(mut c.outbox, "200 OK", "", "{\"ok\":true}") }
+    if r.path != "/mcp" { return answer(mut c.outbox, "404 Not Found", "", "{}") }
+    let .Some(who) = s.knows(r.head) else { return answer(mut c.outbox, "401 Unauthorized", "WWW-Authenticate: Bearer\r\n", "{\"error\":\"unauthorized\"}") }
+    // No stream and no session: each question gets its answer.
+    if r.method != "POST" { return answer(mut c.outbox, "405 Method Not Allowed", "Allow: POST\r\n", "{}") }
+    let v: std.json.Value = std.json.Value.parse(r.body) catch { _ => return answer(mut c.outbox, "400 Bad Request", "", wrong("null", -32700, "not JSON")) }
+    let method = words(v, "method")
+    let asked = member(v, "id")
+    if method.is_empty() || asked.is_null() { return answer(mut c.outbox, "202 Accepted", "", "") }
+    let id = asked.encode()
+    let params = member(v, "params")
+    if method == "tools/call" {
+        if words(params, "name") != "execute" { return answer(mut c.outbox, "200 OK", "", wrong(id, -32602, "the only tool is execute")) }
+        let code = words(member(params, "arguments"), "code")
+        if code.is_empty() { return answer(mut c.outbox, "200 OK", "", wrong(id, -32602, "code is missing")) }
+        if jobs.try_send(Job { fd, serial: c.serial, id: id.clone(), code, who: who.clone() }) is .Ok(_) { c.busy = true; return }
+        return answer(mut c.outbox, "200 OK", "", wrong(id, -32000, "too many runs are waiting"))
+    }
+    let result = match method {
+        "initialize" => {
+            let theirs = words(params, "protocolVersion")
+            let speaks = if ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"][..].to_vec().contains(theirs) { theirs } else { "2025-06-18" }
+            "{\"protocolVersion\":${quote(speaks)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"magma\",\"version\":\"0.1\"}}"
+        },
+        "ping" => "{}",
+        "tools/list" => "{\"tools\":[${s.tool(who)}]}",
+        _ => "",
+    }
+    answer(mut c.outbox, "200 OK", "", if result.is_empty() { wrong(id, -32601, "no method $method") } else { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" })
+}
+
+/// Reads the requests received so far. While one is with a worker, the next waits.
+fn digest(s: Server, fd: i32, mut c: Conn, jobs: std.sync.Channel<Job>) {
+    while !c.busy && !c.close {
+        match parse_request(c.inbox.view_of()) {
+            .More => return,
+            .Bad => { answer(mut c.outbox, "400 Bad Request", "Connection: close\r\n", "{}"); c.close = true },
+            .Got { request, used } => {
+                c.inbox.consume(used)
+                if std.text.eq_ignore_ascii_case(header(request.head, "connection"), "close") { c.close = true }
+                s.take(request, fd, mut c, jobs)
+                if c.busy { return }
+            },
+        }
+    }
+}
+
+fn on_ready(mut s: Server, mut poll: std.sys.Poller, fd: i32, readable: bool, jobs: std.sync.Channel<Job>) needs { Sys } {
+    let .Some(c) = s.conns.remove(fd) else { return }
+    let open = true
+    if readable {
+        let f = std.os.from_raw(fd)
+        let got: i64 = try { std.sys.Net.recv_upto(f, mut c.inbox, 65536)?.to_i64() } catch { e => if e.kind is .WouldBlock { -2 } else { -1 } }
+        let _ = std.os.into_raw(move f)
+        if got == 0 || got == -1 || c.inbox.len() > MAX_HEAD + MAX_BODY { open = false }
+        if open && got > 0 { c.seen = seconds(); digest(s, fd, mut c, jobs) }
+    }
+    let going = open && (c.busy || flush(mut poll, fd, mut c))
+    s.conns.insert(fd, move c)
+    if !going { drop(mut s, mut poll, fd) }
+}
+
+fn accept_all(mut s: Server, mut poll: std.sys.Poller, listener: i32) needs { Sys } {
+    while true {
+        let l = std.os.from_raw(listener)
+        let next: i32 = try { std.os.into_raw(std.sys.Net.accept_nonblocking(l)?) } catch { _ => -1 }
+        let _ = std.os.into_raw(move l)
+        if next < 0 { return }
+        if s.conns.len() >= MAX_CONNS || !watch(mut poll, next, next.to_u64() + 1, std.sys.Interest.of(.Readable)) { raw_close(next); continue }
+        s.conns.insert(next, Conn { serial: s.next, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), seen: seconds() })
+        s.next += 1
+    }
+}
+
+fn run(mut s: Server, mut poll: std.sys.Poller, listener: i32, stop: std.sys.SignalWatcher, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { Sys, std.sys.Signals } fails { std.sys.IoError } {
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    while true {
+        ready.clear()
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(15000000000))?
+        for i in 0..ready.len() {
+            let e = ready[i]
+            if e.token.raw == STOP { if std.sys.Signals.try_recv(stop)? is .Some(_) { return } }
+            else if e.token.raw == LISTENER { accept_all(mut s, mut poll, listener) }
+            else if e.token.raw == BELL {
+                while done.try_recv() is .Ok(d) {
+                    let .Some(c) = s.conns.remove(d.fd) else { continue }
+                    let going = true
+                    // The client may be gone, and another have taken its number.
+                    if c.serial == d.serial {
+                        answer(mut c.outbox, "200 OK", "", d.body)
+                        c.busy = false
+                        c.seen = seconds()
+                        digest(s, d.fd, mut c, jobs)
+                        going = flush(mut poll, d.fd, mut c)
+                    }
+                    s.conns.insert(d.fd, move c)
+                    if !going { drop(mut s, mut poll, d.fd) }
+                }
+            }
+            else if e.hangup || e.error { drop(mut s, mut poll, (e.token.raw - 1).to_i32()) }
+            else { on_ready(mut s, mut poll, (e.token.raw - 1).to_i32(), e.readable, jobs) }
+        }
+        let now = seconds()
+        for fd in s.conns.keys() { if s.conns.lookup(fd) is .Some(c) { if !c.busy && now - c.seen > 75 { drop(mut s, mut poll, fd) } } }
+    }
+}
+
+/// One source in four, from `first`.
+fn gather_some(c: Catalog, door: str, lock: std.sync.Mutex<u64>, first: u64) -> Vec<Said> needs { Out } {
+    let out: Vec<Said> = []
+    let i = first
+    while i < c.sources.len() { out.push(gather(door, c.dir, lock, c.sources[i])); i += 4 }
+    out
+}
+
+/// Asks every source for its tools, four at a time; the schemas go to DIR/catalog.bin.
+fn fill(mut c: Catalog, door: str, lock: std.sync.Mutex<u64>) needs { Out, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let file = std.bytes.Bytes.new()
+    let base: u64 = 0
+    let all: Vec<Said> = []
+    scope {
+        let a = fork { gather_some(c, door, lock, 0) }
+        let b = fork { gather_some(c, door, lock, 1) }
+        let d = fork { gather_some(c, door, lock, 2) }
+        let e = fork { gather_some(c, door, lock, 3) }
+        let parts = [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b), std.tasks.Task.join_ok(move d), std.tasks.Task.join_ok(move e)][..].to_vec()
+        for i in 0..c.sources.len() { all.push(parts[i % 4][i / 4].clone()) }
+    }
+    for i in 0..all.len() {
+        if !all[i].trouble.is_empty() { std.sys.Stdio.eprintln("magma: left out: ${all[i].trouble}"); continue }
+        c.learn(i, all[i].result, mut file, mut base)
+    }
+    std.sys.Fs.write_atomic("${c.dir}/catalog.bin", file)?
+    std.sys.Fs.write_atomic("${c.dir}/catalog.json", std.bytes.of_str(std.json.encode(c.tools)))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() == 3 && args[0] == "gather" {
+            return try {
+                let set = std.json.decode<Settings>(std.sys.Fs.read_text("${args[1]}/settings.json")?)?
+                let lock: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+                defer { let _ = std.sync.Mutex.into_inner(move lock) }
+                let c = Catalog { dir: args[1].clone(), sources: set.sources.clone(), tools: [] }
+                fill(mut c, args[2], lock)?
+                0
+            } catch { _ => 1 }
+        }
+        if args.len() != 3 || args[0] != "serve" { std.sys.Stdio.eprintln("usage: magma serve DIR BIN"); return 2 }
+        try {
+            let set = std.json.decode<Settings>(std.sys.Fs.read_text("${args[1]}/settings.json")?)?
+            let dir = args[1].clone()
+            let door = "$dir/fetch.sock"
+            let post = std.sys.spawn_io(std.sys.argv_command(["${args[2]}/magma-wait", door.clone(), "${args[2]}/magma-fetch"]), std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move post)
+            for _ in 0..100u64 { if std.sys.Fs.exists(door)? { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+            let lock: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+            defer { let _ = std.sync.Mutex.into_inner(move lock) }
+            let c = Catalog { dir: dir.clone(), sources: set.sources.clone(), tools: [] }
+            // Another process reads what the sources say, megabytes of it, and leaves with the memory that took.
+            let _ = std.sys.Process.run(std.sys.argv_command(["/proc/self/exe", "gather", dir.clone(), door.clone()])) catch { _ => { std.sys.Stdio.eprintln("magma: the sources could not be asked: the tools are those of last time"); std.sys.Output { status: .Unknown, stdout: "", stderr: "" } } }
+            c.tools = std.json.decode<Vec<Tool>>(std.sys.Fs.read_text("$dir/catalog.json")?)?
+            let names = c.sources.map { x => x.name.clone() }
+            std.sys.Stdio.eprintln("magma: ${c.tools.len()} tools from ${c.sources.len()} sources")
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), set.port.to_u16()), std.sys.ListenOptions {})?
+            std.sys.Net.set_nonblocking(listener, true) ?? ()
+            let raw = std.os.into_raw(move listener)
+            let poll = std.sys.Poll.open()?
+            let stop = std.sys.Signals.open([.Term, .Int])?
+            defer { try { std.sys.Signals.close(move stop)? } catch { _ => () } }
+            if std.sys.Signals.poll_fd(stop) is .Some(f) { let _ = watch(mut poll, f.raw_fd(), STOP, std.sys.Interest.of(.Readable)) }
+            let _ = watch(mut poll, raw, LISTENER, std.sys.Interest.of(.Readable))
+            let bell = poll.waker(std.sys.Token { raw: BELL })?
+            defer std.sys.Waker.release(move bell)
+            let jobs: std.sync.Channel<Job> = std.sync.Channel.new(1024)
+            defer std.sync.Channel.release(move jobs)
+            let done: std.sync.Channel<Done> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move done)
+            let server = Server { profiles: set.profiles.clone(), names, conns: Map.new() }
+            let desk = Desk { door, runner: "${args[2]}/magma-run", catalog: move c }
+            scope {
+                let w1 = fork { work(desk, lock, jobs, done, bell) }
+                let w2 = fork { work(desk, lock, jobs, done, bell) }
+                let w3 = fork { work(desk, lock, jobs, done, bell) }
+                let w4 = fork { work(desk, lock, jobs, done, bell) }
+                try { run(mut server, mut poll, raw, stop, jobs, done)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("magma: the event queue failed") }
+                std.sync.Channel.close(jobs)
+                std.tasks.Task.join_ok(move w1)
+                std.tasks.Task.join_ok(move w2)
+                std.tasks.Task.join_ok(move w3)
+                std.tasks.Task.join_ok(move w4)
+            }
+            0
+        } catch { _ => { std.sys.Stdio.eprintln("magma: can't start: settings.json or the port"); 1 } }
+    }
+}

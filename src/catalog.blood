@@ -1,0 +1,112 @@
+/// The tools of every source, and how an agent finds one.
+namespace magma
+
+/// Where tools come from: an MCP server at `url`, a local one started with `command`, or, with `rest`, an HTTP API at `url` described by DIR/rest/NAME.json.
+@derive(std.Json)
+pub struct Source {
+    name: str,                 // the first part of a tool's path
+    connection: str,           // the middle: whose connection, and its name
+    url: str = "",
+    headers: Vec<str> = [],    // sent with each request, such as "X-Key: ..."
+    command: Vec<str> = [],
+    env: Vec<str> = [],        // NAME=value: all the local server gets
+    rest: bool = false,
+    oauth: bool = false,       // its token is in DIR/tokens/NAME.json
+}
+/// A client. `key`: the SHA-256 of what it shows, in hexadecimal. `allow`: paths of tools, where a final * stands for anything.
+@derive(std.Json)
+pub struct Profile { name: str, key: str, allow: Vec<str> }
+@derive(std.Json)
+pub struct Settings { port: u64, profiles: Vec<Profile>, sources: Vec<Source> }
+
+/// The schemas stay in a file, from `at`: `input` bytes, `output` bytes (0: none given), then `route` bytes for a REST tool.
+@derive(std.Json)
+pub struct Tool { name: str, about: str, source: u64, at: u64, input: u64, output: u64, route: u64 }
+pub struct Catalog { dir: str, sources: Vec<Source>, tools: Vec<Tool> }
+
+pub fn Profile.may(p: Profile, path: str) -> bool {
+    for a in p.allow { if a == path || a.ends_with("*") && path.starts_with(a[..a.len() - 1]) { return true } }
+    false
+}
+
+pub fn quote(s: str) -> str { std.json.encode(s) }
+pub fn member(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+pub fn words(v: std.json.Value, key: str) -> str { member(v, key).as_str() ?? "" }
+fn count(v: std.json.Value, key: str, otherwise: u64) -> u64 { member(v, key).as_u64() ?? otherwise }
+
+pub fn Catalog.path(c: Catalog, i: u64) -> str { let s = c.sources[c.tools[i].source].clone(); "${s.name}.${s.connection}.${c.tools[i].name}" }
+
+/// Adds what a source answered to tools/list. Its schemas go to the end of `file`.
+pub fn Catalog.learn(mut c: Catalog, source: u64, all: std.json.Value, mut file: std.bytes.Bytes, mut base: u64) {
+    for i in 0..all.len() {
+        let .Some(t) = all.at_view(i) else { break }
+        let input = member(t, "inputSchema").encode()
+        let given = member(t, "outputSchema")
+        let output = if given.is_null() { "" } else { given.encode() }
+        let way = member(t, "route")
+        let route = if way.is_null() { "" } else { way.encode() }
+        c.tools.push(Tool { name: words(t, "name"), about: words(t, "description"), source, at: base, input: input.len(), output: output.len(), route: route.len() })
+        for part in [input, output, route] { file.push_str(part); base += part.len() }
+    }
+}
+
+fn Catalog.part(c: Catalog, from: u64, size: u64) -> str needs { std.sys.Fs } {
+    if size == 0 { return "" }
+    try {
+        let fd = std.sys.Fs.open("${c.dir}/catalog.bin", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.text.from_utf8_lossy(std.sys.Fs.read_exact_at(fd, from, size)?)
+    } catch { std.sys.IoError { .. } => "null" }
+}
+pub fn Catalog.route(c: Catalog, i: u64) -> str needs { std.sys.Fs } { let t = c.tools[i].clone(); c.part(t.at + t.input + t.output, t.route) }
+
+/// How well a tool answers a question: a word of its name counts more than one of its description.
+fn score(name: str, all: str, asked: Vec<str>) -> u64 {
+    let sum: u64 = 0
+    let hit: u64 = 0
+    for w in asked {
+        let here: u64 = if name == w { 60 } else if name.contains(w) { 30 } else if all.contains(w) { 8 } else { 0 }
+        if here > 0 { hit += 1 }
+        sum += here
+    }
+    if hit == asked.len() && hit > 0 { sum + 20 } else { sum }
+}
+
+struct Rank { at: u64, score: u64 }
+
+pub fn Catalog.search(c: Catalog, who: Profile, ask: std.json.Value) -> str {
+    let asked: Vec<str> = []
+    for w in std.text.ascii_lower_str(words(ask, "query")).replace("_", " ").replace(".", " ").split(" ") { if w.len() > 1 { asked.push(w.clone()) } }
+    let space = words(ask, "namespace")
+    let found: Vec<Rank> = []
+    for i in 0..c.tools.len() {
+        let path = c.path(i)
+        if !space.is_empty() && !path.starts_with("$space.") || !who.may(path) { continue }
+        let s = if asked.is_empty() { 1 } else { score(std.text.ascii_lower_str(c.tools[i].name), std.text.ascii_lower_str("$path ${c.tools[i].about}"), asked) }
+        if s > 0 { found.push(Rank { at: i, score: s }) }
+    }
+    found.sort_by({ a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else if a.at < b.at { .Less } else { .Greater } })
+    let from = std.num.min(count(ask, "offset", 0), found.len())
+    let to = std.num.min(from + std.num.min(count(ask, "limit", 12), 100), found.len())
+    let items: Vec<str> = []
+    for i in from..to {
+        let t = c.tools[found[i].at].clone()
+        items.push("{\"path\":${quote(c.path(found[i].at))},\"name\":${quote(t.name)},\"description\":${quote(t.about)},\"integration\":${quote(c.sources[t.source].name)},\"score\":${found[i].score}}")
+    }
+    let more = to < found.len()
+    "{\"items\":[${std.text.join(items, ",")}],\"total\":${found.len()},\"hasMore\":$more,\"nextOffset\":${if more { "$to" } else { "null" }}}"
+}
+
+/// A tool the profile may use.
+pub fn Catalog.find(c: Catalog, who: Profile, path: str) -> Option<u64> {
+    if !who.may(path) { return .None }
+    for i in 0..c.tools.len() { if path.ends_with(c.tools[i].name) && c.path(i) == path { return .Some(i) } }
+    .None
+}
+
+pub fn Catalog.describe(c: Catalog, who: Profile, path: str) -> str needs { std.sys.Fs } {
+    let .Some(i) = c.find(who, path) else { return "{\"error\":{\"code\":\"tool_not_found\",\"message\":${quote("no tool $path: use tools.search()")}}}" }
+    let t = c.tools[i].clone()
+    let output = c.part(t.at + t.input, t.output)
+    "{\"path\":${quote(path)},\"name\":${quote(t.name)},\"description\":${quote(t.about)},\"inputSchema\":${c.part(t.at, t.input)},\"outputSchema\":${if output.is_empty() { "null" } else { output }}}"
+}
