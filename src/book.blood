@@ -8,6 +8,10 @@ pub struct State { name: str, ok: bool, trouble: str = "", seen: i64 = 0, asked:
 @derive(std.Json)
 pub struct Kept { bin: str = "", tools: Vec<Tool> = [], states: Vec<State> = [] }
 pub struct Book { settings: Settings, catalog: Catalog, states: Vec<State> }
+/// DIR/known.json: the tools of a source that the user has seen, by whether they asked first. Another one is `fresh`, "new", and so is one that asked and now says that it is safe, "eased":
+/// until the user has seen it, it asks first. All those of a new source are known: the user has just added it.
+@derive(std.Json)
+pub struct Met { name: str, free: Vec<str> = [], asking: Vec<str> = [] }
 
 /// What every thread shares.
 pub struct Hall {
@@ -28,10 +32,48 @@ fn kept(dir: str) -> Kept needs { std.sys.Fs } {
     std.json.decode<Kept>(text) catch { _ => Kept {} }
 }
 
+fn met(dir: str) -> Vec<Met> needs { std.sys.Fs } {
+    std.json.decode<Vec<Met>>(std.sys.Fs.read_text("$dir/known.json") catch { _ => return [] }) catch { _ => [] }
+}
+
+/// Notes the tools of the sources that are seen for the first time, and forgets the sources that are no more. Only the server does, under the lock of the library.
+pub fn acquaint(dir: str, b: Book) needs { std.sys.Fs } {
+    let all = met(dir)
+    let n = all.len()
+    all.retain({ m => b.states.any({ s => s.name == m.name }) })
+    let changed = all.len() != n
+    for i in 0..b.states.len() {
+        let s = b.states[i].clone()
+        if s.seen == 0 || all.any({ m => m.name == s.name }) { continue }
+        let m = Met { name: s.name.clone() }
+        let old = false
+        for t in b.catalog.tools { if t.source == i { if t.says.is_empty() { old = true }; if t.asks() { m.asking.push(t.name.clone()) } else { m.free.push(t.name.clone()) } } }
+        // From before Magma kept what a source says: it is asked again first.
+        if !old { all.push(m); changed = true }
+    }
+    if changed { save_private("$dir/known.json", std.json.encode(all)) ?? () }
+}
+
+/// The user has seen these tools of a source, as they are now.
+pub fn Hall.acknowledge(h: Hall, source: str, tools: Vec<str>) needs { std.sys.Fs } {
+    h.library.with { mut l => l.with { b =>
+        let all = met(h.dir)
+        let .Some(at) = b.states.find_index({ s => s.name == source }) else { return }
+        let .Some(i) = all.find_index({ m => m.name == source }) else { return }
+        for t in b.catalog.tools { if t.source == at && !t.fresh.is_empty() && tools.contains(t.name) {
+            let name = t.name.clone()
+            all[i].asking.retain({ x => x != name })
+            if t.asks() { all[i].asking.push(name) } else { all[i].free.push(name) }
+        } }
+        save_private("${h.dir}/known.json", std.json.encode(all)) ?? ()
+    } }
+}
+
 /// The book of the settings and of the last catalog. Tools of a source that is no longer in the settings are left out.
 pub fn open_book(dir: str) -> Book needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let settings = std.json.decode<Settings>(std.sys.Fs.read_text("$dir/settings.json")?)?
     let k = kept(dir)
+    let known = met(dir)
     let tools: Vec<Tool> = []
     let states: Vec<State> = []
     for i in 0..settings.sources.len() {
@@ -39,7 +81,16 @@ pub fn open_book(dir: str) -> Book needs { std.sys.Fs } fails { std.sys.IoError,
         let at = k.states.find_index { s => s.name == name }
         let .Some(j) = at else { states.push(State { name, ok: false, trouble: "not asked yet" }); continue }
         states.push(k.states[j].clone())
-        for t in k.tools { if t.source == j { let u = t.clone(); u.source = i; tools.push(u) } }
+        let free: Set<str> = Set.new()
+        let asking: Set<str> = Set.new()
+        let seen = false
+        for m in known { if m.name == name { seen = true; for x in m.free { free.insert(x.clone()) }; for x in m.asking { asking.insert(x.clone()) } } }
+        for t in k.tools { if t.source == j {
+            let u = t.clone()
+            u.source = i
+            u.fresh = if !seen || free.contains(t.name) || asking.contains(t.name) && t.asks() { "" } else if asking.contains(t.name) { "eased" } else { "new" }
+            tools.push(u)
+        } }
     }
     let catalog = Catalog { dir: dir.clone(), bin: k.bin.clone(), sources: settings.sources.clone(), tools }
     Book { settings, catalog, states }
@@ -58,6 +109,7 @@ pub fn Hall.pinned(h: Hall) -> std.sync.Shared<Book> {
 pub fn Hall.reopen(h: Hall) -> bool needs { std.sys.Fs } {
     h.library.with { mut l =>
         let b = open_book(h.dir) catch { _ => return false }
+        acquaint(h.dir, b)
         let bin = b.catalog.bin.clone()
         let old = std.mem.replace(mut l, std.sync.Shared.new(move b))
         std.sync.Shared.release(move old)

@@ -323,6 +323,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
                 let _ = std.sys.Process.run(std.sys.argv_command(["/proc/self/exe", "gather", dir.clone(), door.clone()])) catch { _ => std.sys.Output { status: .Unknown, stdout: "", stderr: "" } }
                 book = open_book(dir)?
             }
+            acquaint(dir, book)
             std.sys.Stdio.eprintln("magma: ${book.catalog.tools.len()} tools known from ${book.settings.sources.len()} sources. Its page: ${page_of(book)}")
             if !admin.code.is_empty() { std.sys.Stdio.eprintln("magma: to set the page up, its code is ${admin.code}") }
             let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(address, port.to_u16()), std.sys.ListenOptions {})?

@@ -1,0 +1,135 @@
+/// What a call holds: whether it can be sent as it was asked, whether a rule names it, and how the user sees it.
+namespace magma
+
+/// Whether an object in it names a member twice: sources do not agree on which one counts.
+pub fn twice(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => {
+            let all: Vec<str> = []
+            for i in 0..keys.len() { all.push(keys[i].clone()) }
+            all.sort()
+            for i in 1..all.len() { if all[i] == all[i - 1] { return true } }
+            for i in 0..values.len() { if twice(values[i]) { return true } }
+            false
+        },
+        .List { items } => { for i in 0..items.len() { if twice(items[i]) { return true } }; false },
+        _ => false,
+    }
+}
+
+/// How many lines the user would read.
+pub fn lines_in(v: std.json.Value) -> u64 {
+    let n: u64 = 1
+    match v {
+        .Object { keys: _, values } => for i in 0..values.len() { n += lines_in(values[i]) },
+        .List { items } => for i in 0..items.len() { n += lines_in(items[i]) },
+        _ => (),
+    }
+    n
+}
+
+/// Whether this JSON has more than `most` values: each costs far more memory than its text.
+pub fn crowded(text: [u8], most: u64) -> bool {
+    let n: u64 = 0
+    let inside = false
+    let skip = false
+    for i in 0..text.len() {
+        let c = text[i]
+        if skip { skip = false } else if inside { if c == '\\' { skip = true } else if c == '"' { inside = false } }
+        else if c == '"' { inside = true } else if c == ',' || c == '[' || c == '{' { n += 1 }
+    }
+    n > most
+}
+
+// ---- rules ----
+
+/// Some sources also take a list or an object as the text of its JSON: a rule looks into it too.
+fn opened(s: str) -> std.json.Value { let t = s.trim(); if t.starts_with("{") || t.starts_with("[") { std.json.Value.parse(t) catch { _ => .Null } } else { .Null } }
+
+/// Whether `v` gives `name`, as in `to` or `body.labels`, or `value` under it. Lists are looked through. Letter case does not count, as it does not for some sources.
+fn gives(v: std.json.Value, name: str, value: Option<str>) -> bool {
+    match v {
+        .List { items } => { for i in 0..items.len() { if gives(items[i], name, value) { return true } }; false },
+        .Str { value: s } => { let o = opened(s); !o.is_null() && gives(o, name, value) },
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let n = keys[i].len()
+                if std.text.eq_ignore_ascii_case(keys[i], name) && hits(values[i], value) { return true }
+                if name.len() > n && std.bytes.of_str(name)[n] == '.' && std.text.eq_ignore_ascii_case(name[..n], keys[i]) && gives(values[i], name[n + 1..], value) { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+fn hits(v: std.json.Value, value: Option<str>) -> bool {
+    // Given but empty, it asks for nothing.
+    let .Some(w) = value else { return !v.is_null() && !(v.is_array() && v.len() == 0) }
+    match v {
+        .List { items } => { for i in 0..items.len() { if hits(items[i], value) { return true } }; false },
+        .Str { value: s } => std.text.eq_ignore_ascii_case(s, w) || { let o = opened(s); o.is_array() && hits(o, value) },
+        _ => std.text.eq_ignore_ascii_case(v.encode(), w),
+    }
+}
+
+/// Whether the arguments fall under what a rule says after its `?`: NAME, or NAME=VALUE.
+pub fn named(rule: str, args: std.json.Value) -> bool {
+    if gives(args, rule, .None) { return true }
+    let eq = rule.find("=") ?? return false
+    gives(args, rule[..eq], .Some(rule[eq + 1..].clone()))
+}
+
+// ---- HTTP APIs ----
+
+/// The names that the address of a route takes, as `rest` reads them.
+fn spots(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let left = path.clone()
+    while left.contains("{") {
+        let a = left.find("{") ?? 0
+        let b = left.find("}") ?? a
+        if b <= a { break }
+        out.push(left[a + 1..b].clone())
+        left = left[b + 1..].clone()
+    }
+    out
+}
+
+/// Why `rest` would not send exactly these arguments; "" when it would. Asked before the user is.
+pub fn unsendable(route: str, args: std.json.Value) -> str {
+    let r = std.json.decode<Route>(route) catch { _ => return "this tool cannot be read" }
+    let known: Vec<str> = r.query.clone()
+    for k in r.header {
+        known.push(k.clone())
+        let v = member(args, k)
+        if !v.is_null() && (odd(k) || odd(std.text.join(parts(v), ","))) { return "`$k` is sent as a header, and holds a line end or another control character" }
+    }
+    for spot in spots(r.path) {
+        let open = spot.starts_with("+")
+        let name: str = if open { spot[1..].clone() } else { spot.clone() }
+        known.push(name.clone())
+        let v = member(args, name)
+        if v.is_null() { return "`$name` is missing: it is a part of the address" }
+        let all = parts(v)
+        if all.is_empty() || all.any({ p => p.is_empty() }) { return "`$name` is empty: it is a part of the address" }
+        for p in all { let steps: Vec<str> = if open { p.split("/") } else { [p.clone()] }; for step in steps { if step == "." || step == ".." { return "`$name` cannot be `$step`: it is a part of the address" } } }
+    }
+    if r.body { known.push("body") }
+    if args is .Object { keys, values: _ } { for i in 0..keys.len() { if !known.contains(keys[i]) { return "this tool has no argument `${first(keys[i], 80)}`: tools.describe.tool() gives those it has" } } }
+    ""
+}
+
+/// The arguments that change nothing in what is sent: given as null, or empty where that is not written.
+pub fn unsent(route: str, args: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let r = std.json.decode<Route>(route) catch { _ => return out }
+    if args is .Object { keys, values } { for i in 0..keys.len() {
+        let k = keys[i].clone()
+        let by = ""
+        for w in r.ways { if w.name == k { by = w.by.clone() } }
+        let none = values[i].len() == 0 && (values[i].is_array() && (by.is_empty() || by == "spread" || by == "deep") || values[i].is_object() && (by == "spread" || by == "deep"))
+        // libcurl leaves out a header without a value.
+        if values[i].is_null() || r.query.contains(k) && none || r.header.contains(k) && std.text.join(parts(values[i]), ",").trim().is_empty() { out.push(k) }
+    } }
+    out
+}

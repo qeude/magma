@@ -170,6 +170,8 @@ fn fine_name(s: str) -> bool {
     for c in std.bytes.of_str(s) { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false } }
     !(std.bytes.of_str(s)[0] >= '0' && std.bytes.of_str(s)[0] <= '9')
 }
+/// Whether a path can be written as a rule that means this tool alone.
+fn ruled(path: str) -> bool { !odd(path) && !path.ends_with("*") && !path.contains("?") && path == path.trim() }
 fn lines_of(s: str) -> Vec<str> {
     let out: Vec<str> = []
     for l in s.lines() { let w = l.trim(); if !w.is_empty() && !out.contains(w) { out.push(w.clone()) } }
@@ -345,6 +347,20 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
             if !why.is_empty() { return Reply { status: "400 Bad Request", body: sources_page(b, now, why) } }
             again = true
             go("/sources/$name")
+        },
+        "/sources/seen" => { h.acknowledge(name, f.all("tool")); let _ = h.reopen(); go("/sources/$name") },
+        "/sources/allow" => {
+            let client = f.get("client") ?? ""
+            let chosen = f.all("tool")
+            let paths: Vec<str> = []
+            for i in 0..b.catalog.tools.len() { let t = b.catalog.tools[i].clone(); if b.catalog.sources[t.source].name == name && chosen.contains(t.name) && ruled(b.catalog.path(i)) { paths.push(b.catalog.path(i)) } }
+            if paths.is_empty() { return bad("No tool was chosen.") }
+            let why = change(h, "clients/$client: $name without approval", { mut set =>
+                let .Some(i) = set.profiles.find_index({ p => p.name == client }) else { return "There is no client named $client." }
+                for p in paths { if !set.profiles[i].risky.contains(p) { set.profiles[i].risky.push(p.clone()) } }
+                ""
+            })
+            if why.is_empty() { go("/sources/$name") } else { bad(why) }
         },
         "/sources/remove" => {
             let why = change(h, "sources/$name: removed", { mut set =>

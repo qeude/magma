@@ -17,7 +17,7 @@ pub struct Source {
 }
 /// A profile. `key`: the SHA-256 of what it shows, in hexadecimal. `allow`: paths of tools, where a final * stands for anything.
 /// `risky`: the same, for the tools that destroy or change something. Unless they are here, they wait for approval.
-/// `ask`: the same, for the calls that wait for the user's approval, as risky ones do. `PATH?NAME` takes only the calls that give the argument NAME.
+/// `ask`: the same, for the calls that wait for the user's approval, as risky ones do. `PATH?NAME` takes only the calls that give the argument NAME, and `PATH?NAME=VALUE` those that give it this value.
 /// `approval`: who brings the user's answer: "agent", or "page" when only the web page can.
 /// `deny`: the same, for what is refused whatever the rest says.
 @derive(std.Json)
@@ -29,8 +29,11 @@ pub enum Leave { Go, Ask, Never { why: str } }
 pub struct Settings { port: u64 = 4790, url: str = "", profiles: Vec<Profile> = [], sources: Vec<Source> = [] }
 
 /// The schemas stay in a file, from `at`: `input` bytes, `output` bytes (0: none given), then `route` bytes for a REST tool.
+/// `says`: what the source says of it: "destroys", "safe", or "silent" when it says nothing; "" in a catalog older than this field. `fresh`: see book.blood.
 @derive(std.Json)
-pub struct Tool { name: str, about: str, source: u64, at: u64, input: u64, output: u64, route: u64, risky: bool }
+pub struct Tool { name: str, about: str, source: u64, at: u64, input: u64, output: u64, route: u64, says: str = "", fresh: str = "" }
+/// Whether it may change or destroy something: so it is, unless its source says no.
+pub fn Tool.asks(t: Tool) -> bool { t.says != "safe" }
 pub struct Catalog { dir: str, bin: str, sources: Vec<Source>, tools: Vec<Tool> }
 
 pub fn Profile.may(p: Profile, path: str) -> bool { covers(p.allow, path) }
@@ -55,9 +58,12 @@ pub fn Catalog.learn(mut c: Catalog, source: u64, all: std.json.Value, mut file:
         let output = if given.is_null() { "" } else { given.encode() }
         let way = member(t, "route")
         let route = if way.is_null() { "" } else { way.encode() }
-        // What the source says of its tool; for a REST one, anything but reading.
-        let risky = member(member(t, "annotations"), "destructiveHint").as_bool() ?? (!way.is_null() && words(way, "method") != "GET")
-        c.tools.push(Tool { name: words(t, "name"), about: words(t, "description"), source, at: base, input: input.len(), output: output.len(), route: route.len(), risky })
+        // What the source says of its tool; for a REST one, anything but reading. MCP takes a tool as destructive when its source does not say, unless it only reads.
+        let hints = member(t, "annotations")
+        let says = if member(hints, "destructiveHint").as_bool() is .Some(b) { if b { "destroys" } else { "safe" } }
+            else if !way.is_null() { if words(way, "method") == "GET" { "safe" } else { "destroys" } }
+            else if member(hints, "readOnlyHint").as_bool() ?? false { "safe" } else { "silent" }
+        c.tools.push(Tool { name: words(t, "name"), about: words(t, "description"), source, at: base, input: input.len(), output: output.len(), route: route.len(), says })
         for part in [input, output, route] { file.push_str(part); base += part.len() }
     }
 }
@@ -81,6 +87,7 @@ fn Catalog.part(c: Catalog, from: u64, size: u64) -> str needs { std.sys.Fs } {
         std.text.from_utf8_lossy(std.sys.Fs.read_exact_at(fd, from, size)?)
     } catch { std.sys.IoError { .. } => "null" }
 }
+pub fn Catalog.takes(c: Catalog, i: u64) -> std.json.Value needs { std.sys.Fs } { let t = c.tools[i].clone(); std.json.Value.parse(c.part(t.at, t.input)) catch { _ => .Null } }
 pub fn Catalog.route(c: Catalog, i: u64) -> str needs { std.sys.Fs } { let t = c.tools[i].clone(); c.part(t.at + t.input + t.output, t.route) }
 
 /// How well a tool answers a question: a word of its name counts more than one of its description.
@@ -120,22 +127,21 @@ pub fn Catalog.search(c: Catalog, who: Profile, ask: std.json.Value) -> str {
     "{\"items\":[${std.text.join(items, ",")}],\"total\":${found.len()},\"hasMore\":$more,\"nextOffset\":${if more { "$to" } else { "null" }}}"
 }
 
+/// Where a tool is, by its path.
+pub fn Catalog.place(c: Catalog, path: str) -> Option<u64> { for i in 0..c.tools.len() { if path.ends_with(c.tools[i].name) && c.path(i) == path { return .Some(i) } }; .None }
+
 /// A tool the profile may use.
 pub fn Catalog.find(c: Catalog, who: Profile, path: str) -> Option<u64> {
     if !who.may(path) { return .None }
-    for i in 0..c.tools.len() { if path.ends_with(c.tools[i].name) && c.path(i) == path { return .Some(i) } }
-    .None
+    c.place(path)
 }
 
-/// The first of `all`, each PATH or PATH?ARGUMENT, that this call falls under; "" when none.
+/// The first of `all`, each PATH, PATH?ARGUMENT or PATH?ARGUMENT=VALUE, that this call falls under; "" when none.
 fn caught(all: Vec<str>, path: str, args: std.json.Value) -> str {
     for d in all {
         let mark = d.find("?") ?? d.len()
         if !covers([d[..mark].clone()], path) { continue }
-        if mark == d.len() { return d.clone() }
-        // Given but empty, it asks for nothing.
-        let given = member(args, d[mark + 1..].clone())
-        if !given.is_null() && !(given.is_array() && given.len() == 0) { return d.clone() }
+        if mark == d.len() || named(d[mark + 1..], args) { return d.clone() }
     }
     ""
 }
@@ -148,12 +154,12 @@ pub fn Catalog.leave(c: Catalog, who: Profile, i: u64, args: std.json.Value) -> 
         let with = if no.contains("?") { " with `${no[(no.find("?") ?? 0) + 1..]}`" } else { "" }
         return .Never { why: "$path$with is forbidden to this profile. Do not look for a way around: tell the user" }
     }
-    if !caught(who.ask, path, args).is_empty() || c.tools[i].risky && !covers(who.risky, path) { .Ask } else { .Go }
+    if !caught(who.ask, path, args).is_empty() || (c.tools[i].asks() || !c.tools[i].fresh.is_empty()) && !covers(who.risky, path) { .Ask } else { .Go }
 }
 
 pub fn Catalog.describe(c: Catalog, who: Profile, path: str) -> str needs { std.sys.Fs } {
     let .Some(i) = c.find(who, path) else { return "{\"error\":{\"code\":\"tool_not_found\",\"message\":${quote("no tool $path: use tools.search()")}}}" }
     let t = c.tools[i].clone()
     let output = c.part(t.at + t.input, t.output)
-    "{\"path\":${quote(path)},\"name\":${quote(t.name)},\"description\":${quote(t.about)},\"inputSchema\":${c.part(t.at, t.input)},\"outputSchema\":${if output.is_empty() { "null" } else { output }},\"annotations\":{\"risky\":${t.risky},\"call\":${quote(match c.leave(who, i, .Null) { .Go => "allowed", .Ask => "the user must approve", .Never { .. } => "forbidden" })}}}"
+    "{\"path\":${quote(path)},\"name\":${quote(t.name)},\"description\":${quote(t.about)},\"inputSchema\":${c.part(t.at, t.input)},\"outputSchema\":${if output.is_empty() { "null" } else { output }},\"annotations\":{\"risky\":${t.asks()},\"call\":${quote(match c.leave(who, i, .Null) { .Go => "allowed", .Ask => "the user must approve", .Never { .. } => "forbidden" })}}}"
 }
