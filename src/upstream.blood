@@ -323,6 +323,7 @@ pub fn gather(door: str, dir: str, lock: std.sync.Mutex<u64>, s: Source) -> Said
         let text = std.sys.Fs.read_text("$dir/rest/${s.name}.json") catch { _ => return Said { result: .Null, trouble: "${s.name}: rest/${s.name}.json can't be read", session: "" } }
         if parts_in(text) > PARTS { return Said { result: .Null, trouble: "${s.name} gives $HEAVY", session: "" } }
         let v: std.json.Value = std.json.Value.parse(text) catch { _ => .Null }
+        if member(v, "tools").len() > LISTED { return Said { result: .Null, trouble: "${s.name} gives more than $LISTED tools", session: "" } }
         return Said { result: member(v, "tools"), trouble: "", session: "-" }
     }
     let all: Vec<str> = []
@@ -337,13 +338,13 @@ pub fn gather(door: str, dir: str, lock: std.sync.Mutex<u64>, s: Source) -> Said
         session = said.session.clone()
         let list = member(said.result, "tools")
         let tools = list.encode()
-        size += tools.len()
+        let next = words(said.result, "nextCursor")
+        size += tools.len() + next.len()  // the cursors are kept too
         count += list.len()
         parts += parts_in(tools)
         let most = if size > LIST { "more than 16 MB of tools" } else if count > LISTED { "more than $LISTED tools" } else if parts > PARTS { HEAVY.clone() } else if std.sys.Clock.now() - start > LISTING { "its tools too slowly" } else { "" }
         if !most.is_empty() { return Said { result: .Null, trouble: "${s.name} gives $most", session: "" } }
         if tools.len() > 2 && tools.starts_with("[") { all.push(tools[1..tools.len() - 1].clone()) }
-        let next = words(said.result, "nextCursor")
         if next.is_empty() || seen.contains(next) { break }
         seen.push(next.clone())
         page = "{\"cursor\":${quote(next)}}"
