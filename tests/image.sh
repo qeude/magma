@@ -10,7 +10,7 @@ $DOCKER exec -i $N sh -c 'cat > /data/echo.js' <<'J'
 require('readline').createInterface({ input: process.stdin }).on('line', l => {
   const { id, method, params } = JSON.parse(l); if (id === undefined) return;
   const result = { initialize: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'echo', version: '1' } },
-    'tools/list': { tools: [{ name: 'echo', description: 'Says it again', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] },
+    'tools/list': { tools: [{ name: 'echo', description: 'Says it again', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] },
     'tools/call': { content: [{ type: 'text', text: 'heard ' + params?.arguments?.text }] } }[method] ?? {};
   console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
 });
