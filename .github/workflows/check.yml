@@ -22,6 +22,22 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build --progress=plain --target test .
+  # What people download: the image, started as the README says.
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t magma .
+      - run: tests/image.sh magma
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -44,7 +60,7 @@ jobs:
   # The one check that main requires.
   ok:
     if: always()
-    needs: [test, lint]
+    needs: [test, image, lint]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}
