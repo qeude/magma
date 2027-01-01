@@ -76,8 +76,16 @@ fn decoded(value: str) -> str {
 
 // ---- approvals ----
 
-/// `takes`: the arguments of its tool, as the source describes them.
-pub struct Wait { id: str, held: Held, takes: std.json.Value = .Null }
+/// `lines`: what it gives to its tool. `silent`: whether the source does not say what the tool takes.
+pub struct Wait { id: str, held: Held, lines: Vec<Fact> = [], silent: bool = true }
+/// Reads what the call gives, with the arguments of its tool as the source describes them. They are not kept: many calls wait at once, and a description may be long.
+pub fn Wait.read(mut w: Wait, takes: std.json.Value) {
+    let shape = Shape { root: takes.clone(), unsent: w.held.unsent.clone() }
+    let lines: Vec<Fact> = []
+    facts("", std.json.Value.parse(w.held.args) catch { _ => .Null }, takes, "", mut shape, mut lines)
+    w.silent = shape.silent()
+    w.lines = lines
+}
 pub fn waiting_of(s: Shelf) -> Vec<Wait> {
     let out: Vec<Wait> = []
     for id in s.held.keys() { if s.held.lookup(id) is .Some(x) { if x.said is .Waits { out.push(Wait { id: id.clone(), held: x.clone() }) } } }
@@ -112,11 +120,8 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
                     if at is .Some(i) { let t = b.catalog.tools[i].clone(); let why = doubt(t); if !why.is_empty() { v.p(class: "what own") { v => { say(mut v, "$why You can let it go without asking on the page of "); v.link("/sources/${b.catalog.sources[t.source].name}") { v => say(mut v, b.catalog.sources[t.source].name) }; say(mut v, ".") } } } }
                 }
                 if !w.held.sends.is_empty() { v.div(class: "sends") { v => { v.span(class: "own") { v => say(mut v, "Sends") }; v.code { v => say(mut v, w.held.sends) } } } }
-                let shape = Shape { root: w.takes.clone(), unsent: w.held.unsent.clone() }
-                let lines: Vec<Fact> = []
-                facts("", std.json.Value.parse(w.held.args) catch { _ => .Null }, w.takes, "", mut shape, mut lines)
-                if shape.silent() && lines.len() > 0 && !lines[0].label.is_empty() { v.p(class: "own lone") { v => say(mut v, "The source of this tool does not say which arguments it takes: Magma cannot tell those it ignores.") } }
-                v.dl(class: "facts") { v => for x in lines { v.div { v =>
+                if w.silent && w.lines.len() > 0 && !w.lines[0].label.is_empty() { v.p(class: "own lone") { v => say(mut v, "The source of this tool does not say which arguments it takes, or in a description that is too long or goes round: Magma cannot tell those it ignores.") } }
+                v.dl(class: "facts") { v => for x in w.lines { v.div { v =>
                     v.dt { v => { if x.label.is_empty() { v.span(class: "own") { v => say(mut v, "no argument") } } else { say(mut v, x.label); v.span(class: "own") { v => say(mut v, x.kind) } } } }
                     v.dd { v =>
                         if !x.mark.is_empty() { v.p(class: "own warn") { v => say(mut v, x.mark) } }

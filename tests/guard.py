@@ -1,5 +1,5 @@
 """What the page shows, what an agent cannot get around, and what one client cannot take from the others.  python3 tests/guard.py
-Five servers at once, each with its own checks. BUILD: the folder of the programs, build/ unless given."""
+Six servers at once, each with its own checks. BUILD: the folder of the programs, build/ unless given."""
 import concurrent.futures as cf, hashlib, html, http.client, json, os, pathlib, re, select, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 root = pathlib.Path(__file__).resolve().parent.parent; BUILD = pathlib.Path(os.environ.get("BUILD") or root / "build").resolve()
@@ -22,6 +22,11 @@ mail = {"type": "object", "properties": {"to": text, "text": text, "raw": text, 
 BASE = [{"name": "wipe", "inputSchema": mail, "annotations": {"destructiveHint": True}}, {"name": "echo", "inputSchema": free, "annotations": safe}, {"name": "label", "inputSchema": free, "annotations": safe}, {"name": "slow", "inputSchema": free, "annotations": safe},
         {"name": "silent", "inputSchema": free}, {"name": "allowed", "inputSchema": free}, {"name": "reads", "inputSchema": free, "annotations": {"readOnlyHint": True}}, {"name": "turns", "inputSchema": free, "annotations": {"destructiveHint": True}}]
 TOOLS = list(BASE)
+LONG = [{"name": n, "inputSchema": {"type": "object", "properties": {"a": {"enum": [0] * k}}}, "annotations": {"destructiveHint": True}} for n, k in (("near", 60_000), ("next", 60_000), ("over", 400_000))]
+ring = {"$ref": "#/$defs/x"}; many = {f"k{i}": {} for i in range(3000)}
+LONG += [{"name": n, "inputSchema": {"type": "object", "properties": {"a": a}, "$defs": D}, "annotations": {"destructiveHint": True}} for n, a, D in (
+    ("ring", ring, {"x": ring}), ("maze", ring, {"x": {"allOf": [ring] * 9}}), ("rings", {"items": ring}, {"x": {"allOf": [{"items": ring}, ring]}}),
+    ("chain", {"$ref": "#/$defs/x0"}, {f"x{i}": {"$ref": f"#/$defs/x{i + 1}"} for i in range(1500)}), ("wide", {"additionalProperties": {"enum": [0] * 50_000}}, {}), ("far", {"$ref": "#" + "/$defs" * 9000}, {}))]
 class Source(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -33,7 +38,7 @@ class Source(BaseHTTPRequestHandler):
             got.append((m["params"]["name"], raw))
             if m["params"]["name"] == "echo" and "dense" in m["params"]["arguments"]: return self.say({"jsonrpc": "2.0", "id": m["id"], "result": {"structuredContent": [[]] * 3_000_000}})
             if m["params"]["name"] == "slow": slow[0] += 1; time.sleep(m["params"]["arguments"].get("s", .3))
-        self.say({"jsonrpc": "2.0", "id": m.get("id"), "result": {"tools": TOOLS} if w == "tools/list" else {"content": [{"type": "text", "text": "done"}]} if w == "tools/call" else {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "x", "version": "1"}}})
+        self.say({"jsonrpc": "2.0", "id": m.get("id"), "result": {"tools": LONG if self.path == "/long" else TOOLS} if w == "tools/list" else {"content": [{"type": "text", "text": "done"}]} if w == "tools/call" else {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "x", "version": "1"}}})
     do_GET = do_DELETE = do_PUT = do_POST
     def say(self, x): b = json.dumps(x).encode(); self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 class Quiet(ThreadingHTTPServer):
@@ -202,9 +207,20 @@ def left():
     full = s.run(wait, key="three"); [s.answer(r) for r in A]; until(lambda: sum(j["how"] == "done" and j["what"] == "fake.a.wipe" for j in s.lines()) == 12); time.sleep(.5); r = s.run(wait, key="three")
     check("results that nobody asks for give their place to any client", all("waiting" in x for x in A + B) and "waiting" not in full and "waiting" in r, (full, r))
     return s
+def long():
+    s = Server(more=[{"name": "long", "connection": "a", "url": f"http://127.0.0.1:{SP}/long"}]).setup(); until(lambda: s.health().get("tools") == 21)
+    r = s.run("const t = tools.long.a; return await Promise.all(Array.from({length: 50}, (_, i) => (i % 2 ? t.near : t.next)({a: 1, b: 2})))"); c, b, _ = s.web("/"); s.answer(r, "no")
+    hw = next(int(l.split()[1]) for l in open(f"/proc/{s.p.pid}/status") if l.startswith("VmHWM")) // 1024; check("page: fifty calls of tools with a long description are read without much memory", c == 200 and b.count("not known to this tool") == 50 and hw < 150, (c, b.count("not known to this tool"), hw))
+    r = s.run("await tools.long.a.over({a: 1, b: 2})"); b = s.web("/")[1]; s.answer(r, "no"); check("page: a description that is too long is not read, and the page says so", "too long or goes round" in b and "not known to this tool" not in b, rows(b))
+    for n in ("ring", "maze", "rings", "chain", "wide", "far"):
+        R = [s.run(f"await tools.long.a.{n}({json.dumps({'a': a})})") for a in ({"z": "v"}, [{"z": "v"}], many)]; a = time.time()
+        try: c, b, _ = s.web("/")
+        except OSError as e: c, b = repr(e), ""
+        a = time.time() - a; check(f"page: a maze in a description ({n}) neither stops Magma nor holds it, and hides no value", c == 200 and [len(x) for x in rows(b)] == [2, 2, 6000] and a < 3 and (n == "wide" or "too long or goes round" in b), (c, [len(x) for x in rows(b)], a)); [s.answer(r, "no") for r in R]
+    return s
 
-with cf.ThreadPoolExecutor(5) as x:
-    for f in [x.submit(f) for f in (seen, forged, shared, unread, left)]:
+with cf.ThreadPoolExecutor(6) as x:
+    for f in [x.submit(f) for f in (seen, forged, shared, unread, left, long)]:
         try: s = f.result(); check("still running", s.p.poll() is None); s.p.terminate()
         except Exception:
             import traceback; traceback.print_exc(); bad += 1
