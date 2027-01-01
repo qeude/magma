@@ -6,7 +6,14 @@ Thank you. For a large change, open an [issue](https://github.com/qeude/magma/is
 
 With Docker alone, as the releases are made: `docker build --target files -o build .`
 
-On your machine you need Linux, [Blood](https://blood-lang.org) 0.0.30, clang, libquickjs, libcurl, python3, git and bun:
+On your machine you need Linux, [Blood](https://blood-lang.org) 0.0.30, clang, libcurl, python3, git, bun, and [QuickJS](https://bellard.org/quickjs/) in the version of the Dockerfile or a later one. Distributions often have an older one, with known security holes, and `runner/build.sh` refuses it. To build it, unpack its archive as `~/tools/quickjs`, then:
+
+```sh
+make -C ~/tools/quickjs libquickjs.a qjsc
+export QUICKJS=~/tools PATH=~/tools/quickjs:$PATH
+```
+
+Then:
 
 ```sh
 sh runner/build.sh
