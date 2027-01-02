@@ -116,6 +116,8 @@ def seen():
     R = []; old = rules()
     for code in (f"{F}label({{to:'x'}})", f"{F}reads({{}})"): r = z.run(f"return (await {code}).ok"); b = z.web("/")[1]; c, e, _ = z.answer(r, "always"); R.append((B in b, c, "nothing was changed" in e, r["waiting"][0]["id"] in z.web("/")[1])); z.answer(r, "no")
     check("always: not when another rule asks, and then nothing is approved", R == [(False, 400, True, True)] * 2 and rules() == old, R)
+    r = z.run(f"await Promise.all([{F}turns({{}}), {F}silent({{}})])"); c = z.answer(r, "always")[0]; check("always: not for several calls at once", c == 400 and rules() == old and all(w["id"] in z.web("/")[1] for w in r["waiting"]), c); z.answer(r, "no")
+    r = z.run(f"await {F}turns({{}})"); z.web("/profiles/save", {"name": "one", "allow": "*", "deny": "fake.a.turns", "approval": "page"}); old = rules(); b = z.web("/")[1]; c = z.answer(r, "always")[0]; check("always: not for a tool that the user has forbidden since", B not in b and c == 400 and rules() == old, c); z.answer(r, "no"); z.web("/profiles/save", {"name": "one", "allow": "*", "approval": "page"}); old = rules()
     c = z.answer(r, "always")[0]; check("always: not for a call that was answered", c == 400 and rules() == old, c)
     r = z.run(f"await {F}turns({{}})"); i = [r["waiting"][0]["id"]]; z.resume(i, "always"); c = z.web("/answer", {"id": i, "say": "always"}, {})[0]; check("always: not for an agent, nor without the password", c == 401 and rules() == old and i[0] in z.web("/")[1], c); z.p.terminate()
     # The order of the page.
