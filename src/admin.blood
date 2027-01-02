@@ -227,6 +227,19 @@ fn judge(h: Hall, ids: Vec<str>, yes: bool) -> u64 { h.shelf.with { mut s =>
     n
 } }
 
+/// The profile of this call that waits need not ask for its tool any more. What is wrong, or "".
+fn release(h: Hall, id: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let found: Option<Held> = h.shelf.with { mut s => if s.held.lookup(id) is .Some(x) { if x.said is .Waits { .Some(x.clone()) } else { .None } } else { .None } }
+    let .Some(x) = found else { return "This call does not wait any more: nothing was changed." }
+    let args: std.json.Value = std.json.Value.parse(x.args) catch { _ => return "This call could not be read: nothing was changed." }
+    change(h, "profiles/${x.client}: ${x.path} without approval", { mut set =>
+        let .Some(i) = set.profiles.find_index({ p => p.key == x.who }) else { return "The profile of this call is gone: nothing was changed." }
+        let .Some(p) = set.profiles[i].freed(x.path, args) else { return "Another rule of this profile asks for this call, or forbids it. Change it on the page of the profile: nothing was changed." }
+        set.profiles[i] = p.clone()
+        ""
+    })
+}
+
 // ---- what the page is asked ----
 
 /// The answer to a browser. `again`: whether the sources must be asked for their tools.
@@ -251,7 +264,7 @@ pub fn serve(h: Hall, b: Book, r: Request, mut again: bool) -> Reply needs { Out
             for i in 0..w.len() {
                 // Calls of one tool often follow each other: it is read once for them.
                 if w[i].held.path != path { path = w[i].held.path.clone(); takes = if b.catalog.place(path) is .Some(k) { b.catalog.takes(k) } else { .Null } }
-                w[i].read(takes)
+                w[i].read(takes, b.settings.profiles)
             }
             Reply { status: "200 OK", heads: if w.is_empty() { "Refresh: 10\r\n" } else { "" }, body: waiting_page(b, w, last_notes(h.dir, "decisions", 100), now) }
         },
@@ -325,7 +338,17 @@ fn act(h: Hall, b: Book, path: str, f: web.Form, mut again: bool) -> Reply needs
     let name = (f.get("name") ?? "").trim()
     let now = today()
     match path {
-        "/answer" => { let _ = judge(h, f.all("id"), f.get("say") == .Some("yes")); go("/") },
+        "/answer" => {
+            let say = f.get("say") ?? ""
+            let ids = f.all("id")
+            if say == "always" {
+                if ids.len() != 1 { return bad("This is for one call at a time: nothing was changed.") }
+                let why = release(h, ids[0])
+                if !why.is_empty() { return bad(why) }
+            }
+            let _ = judge(h, ids, say == "yes" || say == "always")
+            go("/")
+        },
         "/logout" => { h.desk.with { mut a => { a.box.passes = []; save_private("${h.dir}/admin.json", std.json.encode(a.box)) ?? () } }; go("/login") },
         "/pages/remove" => { h.desk.with { mut _a => drop_leaf(h.dir, f.get("id") ?? "") }; go("/pages") },
         "/sources/refresh" => { again = true; go("/sources") },

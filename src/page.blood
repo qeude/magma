@@ -76,13 +76,15 @@ fn decoded(value: str) -> str {
 
 // ---- approvals ----
 
-/// `lines`: what it gives to its tool. `silent`: whether the source does not say what the tool takes.
-pub struct Wait { id: str, held: Held, lines: Vec<Fact> = [], silent: bool = true }
+/// `lines`: what it gives to its tool. `silent`: whether the source does not say what the tool takes. `frees`: whether the user can say here that its profile need not ask for this tool.
+pub struct Wait { id: str, held: Held, lines: Vec<Fact> = [], silent: bool = true, frees: bool = false }
 /// Reads what the call gives, with the arguments of its tool as the source describes them. They are not kept: many calls wait at once, and a description may be long.
-pub fn Wait.read(mut w: Wait, takes: std.json.Value) {
+pub fn Wait.read(mut w: Wait, takes: std.json.Value, all: Vec<Profile>) {
     let shape = Shape { root: takes.clone(), unsent: w.held.unsent.clone() }
     let lines: Vec<Fact> = []
-    facts("", std.json.Value.parse(w.held.args) catch { _ => .Null }, takes, "", mut shape, mut lines)
+    let args: std.json.Value = std.json.Value.parse(w.held.args) catch { _ => .Null }
+    for p in all { if p.key == w.held.who { w.frees = p.freed(w.held.path, args) is .Some(_) } }
+    facts("", args, takes, "", mut shape, mut lines)
     w.silent = shape.silent()
     w.lines = lines
 }
@@ -137,6 +139,7 @@ pub fn waiting_page(b: Book, all: Vec<Wait>, past: Vec<Note>, now: i64) -> str {
                 v.div(class: "acts") { v =>
                     post(mut v, "/answer", "") { v => { hidden(mut v, "id", w.id); hidden(mut v, "say", "yes"); send(mut v, "Approve", "first") } }
                     post(mut v, "/answer", "") { v => { hidden(mut v, "id", w.id); hidden(mut v, "say", "no"); send(mut v, "Decline", "") } }
+                    if w.frees { post(mut v, "/answer", "always") { v => { hidden(mut v, "id", w.id); hidden(mut v, "say", "always"); send(mut v, "Approve and stop asking for this tool", "") } } }
                 }
             }
         }
