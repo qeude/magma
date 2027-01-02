@@ -8,7 +8,7 @@ A small gateway between AI agents and their tools, written in [Blood](https://bl
 
 An agent connects to Magma as one MCP server and gets `execute`. It sends a few lines of TypeScript, which find and call the tools of every source behind it. The agent's context holds two small tools instead of hundreds, and the keys of the sources never reach the agent.
 
-At rest the whole takes about 4 MB of memory with 1000 tools. What needs more starts at the first question and leaves after 90 seconds of rest.
+At rest the whole takes about 5 MB of memory with 1000 tools. What needs more starts at the first question and leaves after 90 seconds of rest.
 
 **This is a young personal project.** Nobody else has audited it.
 

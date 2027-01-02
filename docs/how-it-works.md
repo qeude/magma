@@ -22,7 +22,7 @@ flowchart LR
 - **`magma-run`** runs one piece of code with [QuickJS](https://bellard.org/quickjs/), then exits. Before it reads the code, it gives up every right but reading and writing what it already holds, and using memory (seccomp). It cannot open a file or a connection, nor start a program.
 - **`magma-wait`** costs almost nothing and waits for the first question to a source. It then becomes **`magma-fetch`**, which speaks to the sources with libcurl, keeps the connections open, and runs the local servers. It leaves after 90 seconds of rest.
 
-This is why Magma takes about 4 MB at rest.
+This is why Magma takes about 5 MB at rest.
 
 ## A call, from end to end
 
