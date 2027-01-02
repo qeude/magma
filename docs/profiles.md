@@ -53,6 +53,8 @@ At a call that needs approval, the run stops and Magma keeps the call as it was 
 - `"approval": "page"`, for profiles made on the page: only you can approve, on the web page, where the whole call is shown (see below). The agent gives you the link, then waits with the tool `resume`.
 - `"approval": "agent"`, the default of a profile written by hand: the agent shows you the call in the conversation, and brings your answer with `resume`. Magma cannot see you there, and a misled agent could approve its own call.
 
+**Approve and stop asking for this tool**, on the page, approves the call and lets its profile use this tool without asking from then on: the tool goes to `risky`, and out of `ask`. Rules of `ask` on several tools, such as `mail.*`, or on what a call gives, stay. When one of them would ask for this call all the same, the button is not there. To go back, change the rules of the profile. An agent cannot do this, even with `"approval": "agent"`.
+
 A call waits for an hour at most. A restart of Magma forgets those that wait.
 
 ### What the page shows

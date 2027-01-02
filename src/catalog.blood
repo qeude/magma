@@ -148,6 +148,16 @@ fn caught(all: Vec<str>, path: str, args: std.json.Value) -> str {
     ""
 }
 
+/// The profile once it may use this tool without asking. None when a rule on several tools, or on what this call gives, would ask all the same: that one is for the user to change.
+pub fn Profile.freed(p: Profile, path: str, args: std.json.Value) -> Option<Profile> {
+    if !ruled(path) { return .None }
+    let out = p.clone()
+    out.ask.retain({ r => r != path })
+    if !caught(out.ask, path, args).is_empty() { return .None }
+    if !covers(out.risky, path) { out.risky.push(path.clone()) }
+    .Some(out)
+}
+
 /// Whether the profile may make this call to a tool it sees.
 pub fn Catalog.leave(c: Catalog, who: Profile, i: u64, args: std.json.Value) -> Leave {
     let path = c.path(i)
